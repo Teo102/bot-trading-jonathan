@@ -1,0 +1,92 @@
+{
+ "0x910aabbfae28b3569929c31fb5461f4db13f7ddd427bdee1e696d313125838e3": {
+  "horodatage_resolution_utc": "2026-11-28 16:54:59.326663+00",
+  "litige": "non",
+  "statut_uma": "resolved",
+  "lu_utc": "2026-11-30T21:53:51Z",
+  "slug": "will-puma-shen-win-the-next-taipei-mayor-election-20260813125857102",
+  "issue_resolue": 0,
+  "annule": "non"
+ },
+ "0xa157fcc18df3d9ca0655349b496c2bda2f13756f69c94d1dbca487863b01486c": {
+  "horodatage_resolution_utc": "2026-11-28 15:01:33+00",
+  "litige": "non",
+  "statut_uma": "resolved",
+  "lu_utc": "2026-11-30T21:53:51Z",
+  "slug": "will-lai-jui-lung-win-the-next-kaohsiung-mayor-election-20260813125857602",
+  "issue_resolue": 1,
+  "annule": "non"
+ },
+ "0x989e60030a12b3b8c3014ca744df34fce5bc014a803f5a0c717557e11a0a04b8": {
+  "horodatage_resolution_utc": "2026-11-30 05:33:20.612611+00",
+  "litige": "non",
+  "statut_uma": "resolved",
+  "lu_utc": "2026-11-30T21:53:51Z",
+  "slug": "will-psoe-win-the-most-seats-in-the-2026-spanish-general-election",
+  "issue_resolue": 0,
+  "annule": "non"
+ },
+ "0xaf69b7cc59b39091fc488dcc6a720adf6fd2366f8caed3b473f2c36edb3d94d6": {
+  "horodatage_resolution_utc": "2026-11-24 19:02:14+00",
+  "litige": "non",
+  "statut_uma": "resolved",
+  "lu_utc": "2026-11-30T21:53:51Z",
+  "slug": "elon-musk-of-tweets-november-17-november-24-2026-580plus",
+  "issue_resolue": 0,
+  "annule": "non"
+ },
+ "0x44ea2df300802f0ba92b3f996d29760d4cf9c84b9f677de94fc6b539c682ccce": {
+  "horodatage_resolution_utc": "2026-11-25 16:52:27.163592+00",
+  "litige": "non",
+  "statut_uma": "resolved",
+  "lu_utc": "2026-11-30T21:53:51Z",
+  "slug": "elon-musk-of-tweets-november-2026-1000plus",
+  "issue_resolue": 1,
+  "annule": "non"
+ },
+ "0x6368d1c0daed920fb7cb4444636b605e8b02d700dfdf70bba2758a7c0c4054cb": {
+  "horodatage_resolution_utc": "2026-11-23 16:00:21.689432+00",
+  "litige": "non",
+  "statut_uma": "resolved",
+  "lu_utc": "2026-11-30T21:53:51Z",
+  "slug": "will-jensen-huang-rejoin-nvidia-by-november-30-2026",
+  "issue_resolue": 1,
+  "annule": "non"
+ },
+ "0x1f2602228e567099e8bb37498ae0159709b48836d24e520b26265ed46ac648a2": {
+  "horodatage_resolution_utc": "2026-11-30 19:12:38.098928+00",
+  "litige": "non",
+  "statut_uma": "resolved",
+  "lu_utc": "2026-11-30T21:53:52Z",
+  "slug": "will-alibaba-have-the-best-chinese-ai-model-at-the-end-of-november-2026",
+  "issue_resolue": 0,
+  "annule": "non"
+ },
+ "0x1e7ae690a400d22172fa951b2350f399169b6c61a1a61b7b82ff9b37b6abf242": {
+  "horodatage_resolution_utc": "2026-11-28 15:17:39+00",
+  "litige": "non",
+  "statut_uma": "resolved",
+  "lu_utc": "2026-11-30T21:53:52Z",
+  "slug": "will-ann-kao-win-the-next-hsinchu-city-mayor-election-20260813135716401",
+  "issue_resolue": 1,
+  "annule": "non"
+ },
+ "0x598c99fbef3a7d4fb2c3a5af62e67e4ef5f5f7447e966569aee6c917bff12a25": {
+  "horodatage_resolution_utc": "2026-11-28 17:04:05.092165+00",
+  "litige": "non",
+  "statut_uma": "resolved",
+  "lu_utc": "2026-11-30T21:53:52Z",
+  "slug": "will-su-chiao-hui-win-the-next-new-taipei-mayor-election-20260813125857202",
+  "issue_resolue": 0,
+  "annule": "non"
+ },
+ "0xe232f2c2d14a5ab8275e34cbc068944206df7fa382c279fca0745c8dd0522e0e": {
+  "horodatage_resolution_utc": "2026-11-28 17:02:46+00",
+  "litige": "non",
+  "statut_uma": "resolved",
+  "lu_utc": "2026-11-30T21:53:52Z",
+  "slug": "will-ho-hsin-chun-win-the-next-taichung-mayor-election-20260813125857402",
+  "issue_resolue": 1,
+  "annule": "non"
+ }
+}
