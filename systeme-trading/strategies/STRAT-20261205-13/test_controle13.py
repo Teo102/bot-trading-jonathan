@@ -10,15 +10,35 @@ def test_jeton():
 
 def test_exclusions():
     assert c.exclu("USDCUSDT") and c.exclu("BTCDOMUSDT") and c.exclu("TSLAUSDT", frozenset({"TSLAUSDT"})) and not c.exclu("WIFUSDT")
+    assert c.exclu("XAUTUSDT") and c.exclu("PAXGUSDT") and not c.exclu("MDTUSDT", frozenset({"TSLAUSDT"}))
 
 
-def test_classe_fenetre_30_jours():
+def test_classe_fenetre_90_60_jours():
     L = pd.Timestamp("2024-03-01")
     assert c.classe(L, []) == "propre"
     assert c.classe(L, [(pd.Timestamp("2024-03-20"), pd.Timestamp("2025-01-01"))]) == "commune"
-    assert c.classe(L, [(pd.Timestamp("2024-04-15"), pd.Timestamp("2025-01-01"))]) == "propre"     # cotée 45 jours après
-    assert c.classe(L, [(pd.Timestamp("2022-01-01"), pd.Timestamp("2023-12-01"))]) == "propre"     # retirée 91 jours avant
+    assert c.classe(L, [(pd.Timestamp("2024-04-15"), pd.Timestamp("2025-01-01"))]) == "commune"    # cotée 45 jours après (fenêtre de 60)
+    assert c.classe(L, [(pd.Timestamp("2024-05-05"), pd.Timestamp("2025-01-01"))]) == "propre"     # cotée 65 jours après
+    assert c.classe(L, [(pd.Timestamp("2022-01-01"), pd.Timestamp("2023-11-15"))]) == "propre"     # retirée 107 jours avant
+    assert c.classe(L, [(pd.Timestamp("2022-01-01"), pd.Timestamp("2024-01-15"))]) == "commune"    # retirée 46 jours avant
     assert c.classe(L, [(pd.Timestamp("2022-01-01"), pd.Timestamp("2026-01-01"))]) == "commune"    # déjà cotée et vivante
+
+
+class FauxSession:
+    def get(self, url, params=None, timeout=None):
+        class R:
+            def json(self_):
+                return {"result": {"list": [{"symbol": "TSLAUSDT", "symbolType": "stock", "launchTime": "1775000000000"},
+                                            {"symbol": "WIFUSDT", "symbolType": ""}, {"symbol": "SPYUSDT", "symbolType": "ETF", "launchTime": "1778000000000"}],
+                                   "nextPageCursor": ""}}
+        return R()
+
+
+def test_non_crypto_depuis_bybit():
+    vie = {"TSLAUSDT": {"premier_jour_archive": "2026-04-01"}, "MDTUSDT": {"premier_jour_archive": "2023-06-30"},
+           "GMEUSDT": {"premier_jour_archive": "2024-06-11"}, "AMZNUSDT": {"premier_jour_archive": "2026-06-01"}}
+    nc, info = c.non_crypto_bybit(FauxSession(), vie, frozenset({"GMEUSDT", "AMZNUSDT", "TSLAUSDT"}))
+    assert nc == frozenset({"TSLAUSDT", "SPYUSDT", "AMZNUSDT"})       # GME délisté avant le premier contrat d'action : gardé
 
 
 def test_eligibles_age_veille_liquidite_et_plafond():

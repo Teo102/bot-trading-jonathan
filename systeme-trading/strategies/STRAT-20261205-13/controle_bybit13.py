@@ -17,9 +17,12 @@ import numpy as np, pandas as pd
 
 ICI = Path(__file__).resolve().parent
 sys.path.insert(0, str(ICI.parent / "STRAT-20261031-03"))
-AGE_MIN, AGE_MAX, LIQ_MIN, FEN_LIQ, NOMS_MAX, AUTOUR = 7, 60, 20e6, 30, 6, 30
+AGE_MIN, AGE_MAX, LIQ_MIN, FEN_LIQ, NOMS_MAX = 7, 60, 20e6, 30, 6
+AVANT, APRES = 90, 60          # recompte du 05/12 : fenêtre de recouvrement élargie à [L − 90 j ; L + 60 j] (était ± 30 j)
+TYPES_NON_CRYPTO = {"stock", "ETF", "commodity", "forex"}   # champ symbolType des instruments de Bybit
 DEBUT, FIN = pd.Timestamp("2021-01-04"), pd.Timestamp("2026-11-30")
-STABLES = {"USDC", "USDE", "FDUSD", "DAI", "TUSD", "BUSD", "USDP", "PYUSD", "USD1", "RLUSD", "USDD", "EURC", "EUR", "XUSD", "USTC"}
+STABLES = {"USDC", "USDE", "FDUSD", "DAI", "TUSD", "BUSD", "USDP", "PYUSD", "USD1", "RLUSD", "USDD", "EURC", "EUR", "XUSD", "USTC",
+           "BFUSD", "PAXG", "XAUT"}   # stablecoins et actifs indexés (liste de STRAT-03 reprise)
 BYBIT = "https://api.bybit.com/v5/market/kline"
 
 
@@ -33,13 +36,13 @@ def jeton(sym):
 
 def exclu(sym, non_crypto=frozenset()):
     j = jeton(sym)
-    return j in STABLES or "DOM" in j or sym in non_crypto or j in non_crypto
+    return j in STABLES or "DOM" in j or sym in non_crypto
 
 
 def classe(L, vie_binance):
-    """'commune' si un perpétuel Binance du même jeton a coté pendant [L − 30 j, L + 30 j], sinon 'propre'."""
+    """'commune' si un perpétuel Binance du même jeton a coté pendant [L − 90 j, L + 60 j], sinon 'propre'."""
     for a, b in vie_binance:
-        if a <= L + pd.Timedelta(days=AUTOUR) and b >= L - pd.Timedelta(days=AUTOUR):
+        if a <= L + pd.Timedelta(days=APRES) and b >= L - pd.Timedelta(days=AVANT):
             return "commune"
     return "propre"
 
@@ -88,6 +91,30 @@ def bybit_volumes(sym, premier_jour, session):
     return pd.Series({pd.Timestamp(int(x[0]), unit="ms"): float(x[6]) for x in lst}).sort_index()
 
 
+def non_crypto_bybit(session, vie, liste_binance):
+    """Contrats non crypto d'après Bybit : symbolType stock, ETF, commodity ou forex des instruments actifs. Pour les
+    symboles absents de l'API (délistés), repli : nom présent dans la liste non crypto de Binance ET premier jour d'archive
+    postérieur au premier lancement d'un contrat non crypto chez Bybit (avant, Bybit n'en cotait pas)."""
+    inst, cur = [], ""
+    while True:
+        p = {"category": "linear", "limit": 1000}
+        if cur:
+            p["cursor"] = cur
+        r = session.get("https://api.bybit.com/v5/market/instruments-info", params=p, timeout=30).json()["result"]
+        inst += r["list"]
+        cur = r.get("nextPageCursor") or ""
+        if not cur:
+            break
+    actifs = {x["symbol"] for x in inst}
+    nc = {x["symbol"] for x in inst if x.get("symbolType") in TYPES_NON_CRYPTO}
+    lanc = [int(x["launchTime"]) for x in inst if x.get("symbolType") in TYPES_NON_CRYPTO and x.get("launchTime")]
+    debut_nc = pd.Timestamp(min(lanc), unit="ms").normalize() if lanc else None
+    repli = {s for s, v in vie.items() if s not in actifs and s in liste_binance and debut_nc is not None
+             and v.get("premier_jour_archive") and pd.Timestamp(v["premier_jour_archive"]) >= debut_nc}
+    return frozenset(nc | repli), {"actifs_non_crypto_bybit": len(nc), "repli_delistes": sorted(repli),
+                                   "premier_lancement_non_crypto": str(debut_nc.date()) if debut_nc is not None else None}
+
+
 def vies_binance(src):
     """Première et dernière journée de volume de chaque perpétuel USDT de Binance (archives mensuelles)."""
     import donnees_binance as db
@@ -120,8 +147,9 @@ def main():
     t0 = dt.datetime.now(dt.timezone.utc)
     vie = json.loads(Path(a.audit).read_text())["bybit"]["vie"]
     nc = json.loads(Path(a.non_crypto).read_text()) if Path(a.non_crypto).exists() else {}
-    non_crypto = frozenset((nc.get("symboles") if isinstance(nc, dict) else nc) or [])
+    liste_binance = frozenset((nc.get("symboles") if isinstance(nc, dict) else nc) or [])
     sess = requests.Session()
+    non_crypto, info_nc = non_crypto_bybit(sess, vie, liste_binance)
     vol, L, exclus, sans = {}, {}, [], []
     for s, v in sorted(vie.items()):
         if not v.get("premier_jour_archive") or pd.Timestamp(v["premier_jour_archive"]) > FIN:
@@ -138,7 +166,8 @@ def main():
     cl = {s: classe(L[s], vb.get(jeton(s), [])) for s in vol}
     jours = pd.date_range(DEBUT, FIN, freq="D")
     res = {"genere_utc": t0.strftime("%Y-%m-%dT%H:%M:%SZ"), "regle": "volumes et dates seulement, aucun prix lu",
-           "symboles_archive": len(vie), "exclus_par_nom": len(exclus), "sans_volume_api": len(sans), "symboles_comptes": len(vol),
+           "symboles_archive": len(vie), "exclus_par_nom": len(exclus), "exclus": exclus, "non_crypto": info_nc,
+           "fenetre_recouvrement_jours": [-AVANT, APRES], "sans_volume_api": len(sans), "symboles_comptes": len(vol),
            "cotations_par_classe": pd.Series(cl).value_counts().to_dict(),
            "cotations_par_annee_et_classe": {f"{y}_{c}": int(n) for (y, c), n in pd.DataFrame({"a": [L[s].year for s in vol], "c": [cl[s] for s in vol]}).value_counts().items()},
            "jetons_binance": len(vb), "classes": {}}
