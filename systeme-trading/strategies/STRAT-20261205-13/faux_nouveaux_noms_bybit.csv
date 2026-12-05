@@ -1,0 +1,17 @@
+symbole,ancien,ancien_dans_archive,annonce,source,premier_jour_archive,dans_le_compte,classe
+MNTUSDT,BITUSDT,False,2023-06-22,BitDAO (BIT) converti et renommé Mantle (MNT),2023-10-02,True,propre
+VANRYUSDT,TVKUSDT,False,2023-12-01,Virtua (TVK) renommé Vanar (VANRY),2024-03-14,True,propre
+LAIUSDT,GPTUSDT,True,2024-04-22,CryptoGPT (GPT) renommé LayerAI (LAI),2024-04-26,True,propre
+RENDERUSDT,RNDRUSDT,True,2024-07-15,Render (RNDR) échangé et renommé RENDER,2024-07-26,True,commune
+GUSDT,GALUSDT,True,2024-07-19,Galxe (GAL) échangé et renommé Gravity (G),2024-07-25,True,commune
+POLUSDT,MATICUSDT,True,2024-09-02,MATIC migré vers POL,2024-09-05,True,commune
+KAIAUSDT,KLAYUSDT,True,2024-10-23,Klaytn (KLAY) migré vers KAIA,2024-11-01,True,commune
+SUSDT,FTMUSDT,True,2024-12-31,Fantom (FTM) échangé et renommé Sonic (S),2025-01-15,True,commune
+AUSDT,EOSUSDT,True,2025-05-20,EOS échangé et renommé Vaulta (A),2025-05-28,True,commune
+PUMPBTCUSDT,PUMPUSDT,True,2025-05-30,PumpBTC (PUMP) renommé PUMPBTC,2025-06-03,True,propre
+SKYUSDT,MKRUSDT,True,2025-08-21,Maker (MKR) échangé et renommé Sky (SKY),2025-08-11,True,commune
+NOMUSDT,OMNIUSDT,True,2025-09-25,OMNI renommé NOM,2025-10-01,True,commune
+GRAMUSDT,TONUSDT,True,2026-06-10,Toncoin (TON) renommé Gram (GRAM),2026-06-22,True,commune
+DATAUSDT,IPUSDT,True,2026-06-26,Story (IP) renommé Data Network (DATA),2026-07-09,True,propre
+1000BTTUSDT,BTTUSDT,True,,doublon multiplicateur de BTT (BTTUSDT déjà coté),2022-02-25,True,commune
+1000LUNCUSDT,LUNAUSDT,True,2022-05,ancien LUNA (Terra Classic) recoté après l'effondrement de mai 2022 (même règle que STRAT-06 chez Binance),2022-09-09,True,commune
