@@ -1,0 +1,113 @@
+{
+ "genere_utc": "2026-12-05T14:12:18Z",
+ "config_sha256": "8ef142a671baca94d90e9775e93cf01f9196b24f451821e6a11f5336b74cf457",
+ "contrats_avec_heures": 312,
+ "classes": {
+  "propre": {
+   "stressee": {
+    "semaines": 309,
+    "semaines_avec_position": 177,
+    "lignes": 2401,
+    "net_cumule_simple": 0.26364514562548147,
+    "net_annualise": 0.04436746787224931,
+    "sharpe_annualise": 0.3384882653289226,
+    "ic90_moyenne_hebdo": [
+     -0.000765912260579713,
+     0.0024592076595943077
+    ],
+    "alpha_btc_annualise": 0.039959402464755496,
+    "beta_btc": 0.01816748855103552,
+    "net_couts_doubles": 0.19251885414859313,
+    "drawdown_max": 0.2733939671018035,
+    "part_max_d_un_nom": 0.5082061032385514,
+    "nom_max": "1000BEERUSDT",
+    "part_max_d_un_mois": 0.575981289199814,
+    "mois_max": "2024-06",
+    "par_annee": {
+     "2021": -0.02656125356999786,
+     "2022": -0.051652481944256146,
+     "2023": 0.13101011821285377,
+     "2024": 0.4075814930412003,
+     "2025": -0.16059300537074261,
+     "2026": -0.03613972474357598
+    },
+    "meilleure_annee": "2024",
+    "net_hors_meilleure_annee": -0.1439363474157188,
+    "statuts": {
+     "semaine": 2859,
+     "stop": 656,
+     "absent": 100,
+     "delistage": 7
+    }
+   },
+   "base": {
+    "net_annualise": 0.0837676465925517,
+    "sharpe_annualise": 0.6712833919126577,
+    "drawdown_max": 0.20022780975896137
+   },
+   "portes": {
+    "sharpe_sup_1_72": false,
+    "ic90_borne_basse_positive": false,
+    "alpha_btc_positif": true,
+    "couts_doubles_positifs": true,
+    "drawdown_au_plus_40pct": true,
+    "au_moins_30_semaines": true,
+    "au_moins_100_lignes": true,
+    "concentration": false
+   }
+  },
+  "commune": {
+   "stressee": {
+    "semaines": 309,
+    "semaines_avec_position": 247,
+    "lignes": 5533,
+    "net_cumule_simple": 1.1075674650369107,
+    "net_annualise": 0.1863867578702892,
+    "sharpe_annualise": 0.90785722238936,
+    "ic90_moyenne_hebdo": [
+     0.0006910244027230292,
+     0.006667602362116249
+    ],
+    "alpha_btc_annualise": 0.19156764000292822,
+    "beta_btc": -0.018261734767326728,
+    "net_couts_doubles": 0.976766148225082,
+    "drawdown_max": 0.3128379166271503,
+    "part_max_d_un_nom": 0.0720012956462481,
+    "nom_max": "EVAAUSDT",
+    "part_max_d_un_mois": 0.32009391650325975,
+    "mois_max": "2025-01",
+    "par_annee": {
+     "2021": -0.24362978310330619,
+     "2022": 0.031313362775134364,
+     "2023": 0.09818878663987782,
+     "2024": 0.29022165461109983,
+     "2025": 0.7277363615827899,
+     "2026": 0.20373708253131503
+    },
+    "meilleure_annee": "2025",
+    "net_hors_meilleure_annee": 0.37983110345412086,
+    "statuts": {
+     "semaine": 5976,
+     "stop": 1202,
+     "absent": 68
+    }
+   },
+   "base": {
+    "net_annualise": 0.24686770588051232,
+    "sharpe_annualise": 1.220246879484793,
+    "drawdown_max": 0.29559896577136346
+   },
+   "portes": {
+    "sharpe_sup_1_72": false,
+    "ic90_borne_basse_positive": true,
+    "alpha_btc_positif": true,
+    "couts_doubles_positifs": true,
+    "drawdown_au_plus_40pct": true,
+    "au_moins_30_semaines": true,
+    "au_moins_100_lignes": true,
+    "concentration": true
+   }
+  }
+ },
+ "verdict": "rejetee"
+}
