@@ -1,0 +1,62 @@
+{
+ "genere_utc": "2026-12-05T12:50:03Z",
+ "regle": "volumes et dates seulement, aucun prix lu",
+ "symboles_archive": 1169,
+ "exclus_par_nom": 226,
+ "sans_volume_api": 8,
+ "symboles_comptes": 930,
+ "cotations_par_classe": {
+  "propre": 511,
+  "commune": 419
+ },
+ "cotations_par_annee_et_classe": {
+  "2025_commune": 164,
+  "2024_propre": 150,
+  "2026_propre": 135,
+  "2023_propre": 74,
+  "2025_propre": 74,
+  "2021_commune": 68,
+  "2024_commune": 62,
+  "2022_propre": 55,
+  "2026_commune": 48,
+  "2023_commune": 41,
+  "2022_commune": 31,
+  "2021_propre": 23,
+  "2020_commune": 5
+ },
+ "jetons_binance": 787,
+ "classes": {
+  "propre": {
+   "lignes": 2643,
+   "jours_avec_nom": 1138,
+   "semaines_avec_position": 180,
+   "semaines": 309,
+   "noms_par_jour_moyen": 1.225,
+   "lignes_par_annee": {
+    "2021": 75,
+    "2022": 235,
+    "2023": 469,
+    "2024": 1095,
+    "2025": 692,
+    "2026": 77
+   }
+  },
+  "commune": {
+   "lignes": 5568,
+   "jours_avec_nom": 1676,
+   "semaines_avec_position": 252,
+   "semaines": 309,
+   "noms_par_jour_moyen": 2.581,
+   "lignes_par_annee": {
+    "2021": 673,
+    "2022": 324,
+    "2023": 676,
+    "2024": 1488,
+    "2025": 1967,
+    "2026": 440
+   }
+  }
+ },
+ "exigence_100_lignes_30_semaines_propres": true,
+ "duree_s": 1609.4
+}
