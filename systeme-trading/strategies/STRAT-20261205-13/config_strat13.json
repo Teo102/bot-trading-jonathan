@@ -1,0 +1,105 @@
+{
+  "strategie": "STRAT-20261205-13",
+  "nom": "STRAT-06-ter",
+  "hypothese": "H47",
+  "statut": "figee",
+  "gel": {
+    "date_utc": "2026-12-05T13:47:48Z",
+    "accord": "Jonathan et Téo, 05/12/2026 (« Oui, figer »)",
+    "note": "Toute modification est interdite ; une variante serait un nouvel essai compté. Aucun rendement de Bybit lu avant le gel. Aucun ordre, dry_run permanent."
+  },
+  "plateforme": "Bybit, perpétuels USDT linéaires",
+  "univers": {
+    "age_min_j": 7,
+    "age_max_j": 60,
+    "liquidite_min_usdt": 20000000,
+    "fenetre_liquidite_max_j": 30,
+    "vivant_la_veille": true,
+    "noms_max": 6,
+    "cotation": "premier jour de volume non nul (API kline D)",
+    "exclusions": {
+      "stablecoins_et_indexes": [
+        "USDC",
+        "USDE",
+        "FDUSD",
+        "DAI",
+        "TUSD",
+        "BUSD",
+        "USDP",
+        "PYUSD",
+        "USD1",
+        "RLUSD",
+        "USDD",
+        "EURC",
+        "EUR",
+        "XUSD",
+        "USTC",
+        "BFUSD",
+        "PAXG",
+        "XAUT"
+      ],
+      "indices": "symboles contenant DOM",
+      "non_crypto": "symbolType de Bybit = stock, ETF, commodity ou forex ; repli pour les délistés (controle_bybit13.non_crypto_bybit)",
+      "faux_nouveaux_noms": "faux_nouveaux_noms_bybit.csv (16 symboles)"
+    }
+  },
+  "classes": {
+    "commune": "un perpétuel USDT du même jeton chez Binance a coté pendant [L − 90 j ; L + 60 j]",
+    "propre": "sinon",
+    "test_principal": "propre",
+    "descriptif": "commune (publié à part, ne décide pas)",
+    "appariement": "nom de jeton normalisé (controle_bybit13.jeton)"
+  },
+  "portefeuille": {
+    "sens": "short de chaque nom retenu, notionnel égal",
+    "couverture": "long BTCUSDT de Bybit, 1 × la somme des shorts",
+    "cohortes": 7,
+    "signal": "00:00 UTC avec les données jusqu'à la veille",
+    "execution": "ouverture de la bougie de 01:00 UTC",
+    "tenue_jours": 7,
+    "poids_par_ligne_brut_100": "1/84"
+  },
+  "stop": {
+    "niveau": 0.3,
+    "declenchement": "plus haut horaire du prix de marque",
+    "remplissage_base": "pire du niveau et de l'ouverture de l'heure, plus 0,30 %",
+    "serie_stressee": "mi-chemin entre le remplissage de base et le plus haut de marque de l'heure (mode 1) ; c'est elle qui décide"
+  },
+  "couts": {
+    "frais_preneur_par_cote": 0.00055,
+    "glissement_par_cote": 0.0005,
+    "financement": "réel, Bybit"
+  },
+  "periode": {
+    "premier_jour_de_cohorte": "2021-01-04",
+    "dernier_jour_de_cohorte": "2026-11-30"
+  },
+  "verdict": {
+    "serie": "stressée, cotations propres, rendements hebdomadaires à brut 100 %",
+    "sharpe_annualise_min_strict": 1.72,
+    "ic90_bootstrap": {
+      "bloc_semaines": 4,
+      "tirages": 10000,
+      "graine": 20261205,
+      "borne_basse_min_strict": 0.0
+    },
+    "alpha_btc_min_strict": 0.0,
+    "alpha_methode": "régression des rendements hebdomadaires sur ceux de BTCUSDT de Bybit, constante annualisée",
+    "couts_doubles_net_min_strict": 0.0,
+    "drawdown_brut_100_max": 0.4,
+    "drawdown_note": "le § 5 de la fiche parlait de 20 % « au risque prévu », mal défini pour des cohortes ; remplacé avant tout rendement par le seuil de STRAT-06-bis (40 % à brut 100 %), plus strict (leçon L1)",
+    "semaines_avec_position_min": 30,
+    "lignes_min": 100,
+    "part_max_d_un_nom": 0.25,
+    "part_max_d_un_mois": 0.4,
+    "lecture_obligatoire": "résultat par année et hors de la meilleure année (L13), publié avant toute conclusion"
+  },
+  "references_sha256": {
+    "faux_nouveaux_noms_bybit.csv": "8242b2d1e305af9ae5bec04ed35b92848a8171df1558293c615235b8775e472a",
+    "controle_bybit13.py": "6964845370b7c431b65c457ef2a77334afac37611656b9c61c14668a9f106cd5",
+    "telecharger_bybit13.py": "7517fa528852936ee61a36d1b0874adca758881a6505028470664507a81fb827",
+    "audit_replication_20261205T114319Z.json": "c07b869b12e53327493fbddfe9d9c7f85dea947c3aec57786ddd83359c546eba",
+    "controle_bybit_cotations_20261205T132033Z.csv": "faabb46efeacdae96c2483c921cbe9f516647925cbf43202e2c9e9c1783ece98"
+  },
+  "registre": "14e hypothèse testée sur des rendements"
+}
