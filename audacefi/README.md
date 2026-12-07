@@ -17,3 +17,13 @@ Swap, en simulation par défaut (aucun envoi, aucune lecture de la clé du porte
 On ajoute `--execute` pour passer l'ordre. Le script refuse s'il n'y a pas de saison active, si le jeton n'est pas éligible, si l'achat dépasse 500 USDC (`AUDACEFI_MAX_USDC_PER_TRADE`), si le plafond de trades du jour est atteint ou si le RPC n'est pas le devnet. Chaque ordre est noté dans `audacefi/journal/trades.jsonl`.
 
 Le paquet `@audacefi/bench-client` cité par AudaceFI n'est pas publié sur npm (404 le 07/12/2026). Les constructeurs d'instructions de `lib/bench.mjs` sont recopiés du code public du site, qui embarque ce module. Les adresses dérivées ont été comparées à celles que renvoie `/v1/devnet/bench` et elles sont identiques. Seuls les swaps qui passent par l'USDC sont gérés pour l'instant (pas les routes jeton contre jeton).
+
+## Bot momentum (saison 5)
+
+    node audacefi/bot.mjs --once --universe bench   # un cycle de test, sans ordre
+    node audacefi/bot.mjs                           # simulation en boucle, sans ordre
+    node audacefi/bot.mjs --live                    # trading réel sur le devnet
+
+Toutes les 5 minutes, le bot lit les soldes réels du portefeuille sur le devnet et les prix du marché sur DexScreener. Il entre sur les jetons éligibles qui montent sur 1 h et 6 h sans chuter sur 5 min (liquidité au moins 50 000 $, volume sur 1 h au moins 25 000 $), avec 2 positions au plus et 15 % du portefeuille chacune. Il sort à -5 % du prix d'entrée, ou à -4 % du plus haut une fois +6 % atteint. Il passe tout en USDC et s'arrête pour la journée si le portefeuille perd 2 % depuis minuit UTC. Il n'entre plus 14 h avant la fin et revend tout 2 h avant la fin, car la photo finale exige 100 % d'USDC. Un devis AudaceFI à plus de 3 % du prix du marché est refusé. Les réglages se changent par variables d'environnement (`BOT_STOP_LOSS`, `BOT_POSITION_PCT`, etc., voir le haut de `bot.mjs`). Le journal est dans `audacefi/journal/bot.log` et `audacefi/journal/trades.jsonl`.
+
+Aucune de ces règles n'a été validée par un backtest. La saison sert à tester le bot en conditions réelles, sans argent réel.

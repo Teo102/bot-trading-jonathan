@@ -1,0 +1,236 @@
+#!/usr/bin/env node
+// Bot momentum à risque serré pour la saison AudaceFI (catégorie degen, devnet).
+//
+//   node audacefi/bot.mjs                     simulation en boucle (aucun ordre)
+//   node audacefi/bot.mjs --once              un seul cycle en simulation
+//   node audacefi/bot.mjs --once --universe bench   idem, sur tous les jetons du banc (test avant le gel de la liste)
+//   node audacefi/bot.mjs --live              trading réel sur le devnet, en boucle
+//
+// Règles (modifiables par variables d'environnement, voir CONFIG) :
+//   entrée   : jeton éligible, liquidité et volume suffisants, hausse sur 1 h et 6 h, pas de chute sur 5 min ;
+//              on prend les plus fortes hausses sur 1 h, 2 positions au plus, 15 % du portefeuille chacune.
+//   sortie   : stop à -5 % du prix d'entrée, stop suiveur à -4 % du plus haut dès +6 %.
+//   journée  : arrêt et tout en USDC si le portefeuille perd 2 % depuis minuit UTC (engagement AudaceFI).
+//   saison   : plus d'entrée 14 h avant la fin, tout revendu 2 h avant la fin (la photo finale exige 100 % USDC).
+//   plancher : si l'exposition moyenne reste sous 3 % à J-1, une position SOL de 20 % jusqu'à la sortie finale.
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { PublicKey } from "@solana/web3.js";
+import { ROOT } from "./lib/client.mjs";
+import { TOKEN_PROGRAM_ID } from "./lib/bench.mjs";
+import { conn, loadContext, executeSwap, tradesToday, SwapRefused } from "./lib/execute.mjs";
+
+const num = (k, d) => Number(process.env[k] ?? d);
+const CONFIG = {
+  cycleSec: num("BOT_CYCLE_SEC", 300),
+  maxPositions: num("BOT_MAX_POSITIONS", 2),
+  positionPct: num("BOT_POSITION_PCT", 0.15),
+  stopLoss: num("BOT_STOP_LOSS", 0.05),
+  trailStart: num("BOT_TRAIL_START", 0.06),
+  trail: num("BOT_TRAIL", 0.04),
+  minLiquidityUsd: num("BOT_MIN_LIQ", 50000),
+  minVolumeH1Usd: num("BOT_MIN_VOL_H1", 25000),
+  minChangeH1: num("BOT_MIN_H1", 2),
+  minChangeH6: num("BOT_MIN_H6", 0),
+  minChangeM5: num("BOT_MIN_M5", -1),
+  reentryCooldownMin: num("BOT_COOLDOWN_MIN", 120),
+  noEntryHoursBeforeEnd: num("BOT_NO_ENTRY_H", 14),
+  flattenHoursBeforeEnd: num("BOT_FLATTEN_H", 2),
+  exposureFloorPct: num("BOT_EXPOSURE_FLOOR", 3),
+  dustUsd: 1,
+};
+const SOL_MAINNET = "So11111111111111111111111111111111111111112";
+
+const args = process.argv.slice(2);
+const LIVE = args.includes("--live");
+const ONCE = args.includes("--once");
+const BENCH_UNIVERSE = !LIVE && args.includes("--universe") && args[args.indexOf("--universe") + 1] === "bench";
+
+const STATE_FILE = join(ROOT, "journal", LIVE ? "bot-state.json" : "bot-state-simulation.json");
+const LOG_FILE = join(ROOT, "journal", "bot.log");
+mkdirSync(join(ROOT, "journal"), { recursive: true });
+
+function log(msg) {
+  const line = `${new Date().toISOString()} ${LIVE ? "[LIVE]" : "[SIMU]"} ${msg}`;
+  console.log(line);
+  appendFileSync(LOG_FILE, line + "\n");
+}
+function loadState() {
+  try { return JSON.parse(readFileSync(STATE_FILE, "utf8")); }
+  catch { return { positions: {}, cooldowns: {}, day: null, dayStartValue: null, haltedDay: null, exposure: { sum: 0, n: 0 } }; }
+}
+const saveState = (s) => writeFileSync(STATE_FILE, JSON.stringify(s, null, 2));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- données de marché (DexScreener, mainnet) ----------
+async function marketData(mints) {
+  const out = {};
+  for (let i = 0; i < mints.length; i += 30) {
+    const chunk = mints.slice(i, i + 30);
+    const res = await fetch(`https://api.dexscreener.com/tokens/v1/solana/${chunk.join(",")}`);
+    if (!res.ok) throw new Error(`DexScreener HTTP ${res.status}`);
+    for (const p of await res.json()) {
+      const a = p.baseToken?.address;
+      if (!chunk.includes(a)) continue;
+      if (!out[a] || (p.liquidity?.usd ?? 0) > (out[a].liquidityUsd ?? 0)) {
+        out[a] = {
+          symbol: p.baseToken.symbol,
+          priceUsd: Number(p.priceUsd),
+          liquidityUsd: p.liquidity?.usd ?? 0,
+          volumeH1: p.volume?.h1 ?? 0,
+          m5: p.priceChange?.m5 ?? 0,
+          h1: p.priceChange?.h1 ?? 0,
+          h6: p.priceChange?.h6 ?? 0,
+        };
+      }
+    }
+  }
+  return out;
+}
+
+// ---------- soldes réels sur le devnet ----------
+async function holdings(ctx) {
+  const devToMain = Object.fromEntries(ctx.config.mints.map((m) => [m.mintDevnet, m]));
+  const res = await conn.getParsedTokenAccountsByOwner(ctx.player, { programId: TOKEN_PROGRAM_ID });
+  const h = {};
+  for (const { account } of res.value) {
+    const info = account.data.parsed.info;
+    const m = devToMain[info.mint];
+    if (!m) continue;
+    const raw = BigInt(info.tokenAmount.amount);
+    if (raw > 0n) h[m.mintMainnet] = { raw, amount: Number(info.tokenAmount.uiAmountString), decimals: m.decimals };
+  }
+  return h;
+}
+
+async function cycle(st) {
+  const ctx = await loadContext();
+  const { state, allowlist, config, reg } = ctx;
+  const usdc = config.usdcMintMainnet;
+  const season = state.season.active;
+  const now = Date.now();
+
+  if (LIVE && !season) {
+    log(`Pas de saison active, en attente (début ${state.season.upcoming?.startsAt ?? "?"}).`);
+    return;
+  }
+  const endsAt = season ? Date.parse(season.endsAt) : Date.parse(state.season.upcoming?.endsAt ?? 0);
+  const hoursLeft = (endsAt - now) / 3.6e6;
+
+  // Univers : jetons éligibles de la liste gelée (ou tout le banc en test), avec un jumeau devnet.
+  const benchMints = new Set(config.mints.map((m) => m.mintMainnet));
+  const universe = (BENCH_UNIVERSE
+    ? config.mints.map((m) => m.mintMainnet)
+    : allowlist.tokens.filter((t) => t.eligible).map((t) => t.mint)
+  ).filter((m) => benchMints.has(m) && m !== usdc && m !== SOL_MAINNET);
+
+  const bal = await holdings(ctx);
+  const held = Object.keys(bal).filter((m) => m !== usdc);
+  const md = await marketData([...new Set([...universe, ...held, SOL_MAINNET])]);
+
+  const usdcAmount = bal[usdc]?.amount ?? 0;
+  const positionsValue = held.reduce((s, m) => s + (md[m] ? bal[m].amount * md[m].priceUsd : 0), 0);
+  const value = usdcAmount + positionsValue;
+  const exposurePct = value > 0 ? (positionsValue / value) * 100 : 0;
+  if (season) { st.exposure.sum += exposurePct; st.exposure.n += 1; }
+  const avgExposure = st.exposure.n ? st.exposure.sum / st.exposure.n : 0;
+
+  const day = new Date().toISOString().slice(0, 10);
+  if (st.day !== day) { st.day = day; st.dayStartValue = value; }
+  const dayPnlPct = st.dayStartValue ? (value / st.dayStartValue - 1) * 100 : 0;
+  const maxDailyLoss = reg.commitments?.maxDailyLossPct ?? 2;
+  const nTrades = tradesToday();
+  const maxTrades = reg.commitments?.maxTradesPerDay ?? 10;
+
+  log(`valeur ${value.toFixed(2)} USDC (USDC ${usdcAmount.toFixed(2)}, positions ${positionsValue.toFixed(2)}) | jour ${dayPnlPct.toFixed(2)} % | exposition ${exposurePct.toFixed(1)} % (moy. ${avgExposure.toFixed(1)} %) | trades ${nTrades}/${maxTrades} | fin dans ${hoursLeft.toFixed(1)} h | univers ${universe.length}`);
+
+  const sellAll = async (mint, reason) => {
+    const m = md[mint];
+    const label = m?.symbol ?? mint.slice(0, 6);
+    if (m && bal[mint].amount * m.priceUsd < CONFIG.dustUsd) return; // poussière tolérée
+    log(`SORTIE ${label} : ${reason}`);
+    try {
+      await executeSwap(ctx, { side: "sell", tokenMainnet: mint, amountRaw: bal[mint].raw, dryRun: !LIVE, refPriceUsd: m?.priceUsd, maxDeviation: 0.08, log });
+      if (LIVE) { delete st.positions[mint]; st.cooldowns[mint] = now; }
+    } catch (e) { log(`  échec de la sortie ${label} : ${e.message}`); }
+  };
+
+  // 1. Fin de saison : tout en USDC.
+  if (hoursLeft <= CONFIG.flattenHoursBeforeEnd) {
+    for (const m of held) await sellAll(m, `fin de saison dans ${hoursLeft.toFixed(1)} h, retour en USDC`);
+    return;
+  }
+
+  // 2. Perte journalière : tout en USDC et arrêt jusqu'à minuit UTC.
+  if (st.haltedDay !== day && dayPnlPct <= -maxDailyLoss) {
+    st.haltedDay = day;
+    log(`ARRÊT DU JOUR : perte de ${dayPnlPct.toFixed(2)} % (limite ${maxDailyLoss} %)`);
+  }
+  if (st.haltedDay === day) {
+    for (const m of held) await sellAll(m, "arrêt journalier");
+    return;
+  }
+
+  // 3. Stops sur les positions ouvertes.
+  for (const m of held) {
+    const px = md[m]?.priceUsd;
+    if (!px) { log(`  pas de prix de marché pour ${m.slice(0, 6)}, position gardée`); continue; }
+    const pos = (st.positions[m] ??= { entry: px, peak: px, openedAt: now, symbol: md[m].symbol, adopted: true });
+    pos.peak = Math.max(pos.peak, px);
+    const gain = px / pos.entry - 1;
+    const fromPeak = px / pos.peak - 1;
+    if (gain <= -CONFIG.stopLoss) await sellAll(m, `stop de perte (${(gain * 100).toFixed(1)} %)`);
+    else if (pos.peak / pos.entry - 1 >= CONFIG.trailStart && fromPeak <= -CONFIG.trail) await sellAll(m, `stop suiveur (${(fromPeak * 100).toFixed(1)} % depuis le plus haut, gain ${(gain * 100).toFixed(1)} %)`);
+    else log(`  garde ${md[m].symbol} : ${(gain * 100).toFixed(1)} % depuis l'entrée, ${(fromPeak * 100).toFixed(1)} % depuis le plus haut`);
+  }
+
+  // 4. Entrées.
+  const open = Object.keys(st.positions).filter((m) => held.includes(m)).length;
+  const slots = CONFIG.maxPositions - open;
+  const tradeBudgetOk = (k) => nTrades + open + 2 * k <= maxTrades; // on garde de quoi sortir de chaque position
+  if (hoursLeft <= CONFIG.noEntryHoursBeforeEnd) { log("  plus d'entrée (fin de saison proche)"); return; }
+
+  // Plancher d'exposition : à moins de 24 h des entrées interdites, si la moyenne est trop basse, position SOL.
+  if (season && hoursLeft <= CONFIG.noEntryHoursBeforeEnd + 24 && avgExposure < CONFIG.exposureFloorPct && !held.includes(SOL_MAINNET) && tradeBudgetOk(1)) {
+    const size = Math.floor(value * 0.2);
+    log(`PLANCHER D'EXPOSITION : moyenne ${avgExposure.toFixed(1)} % < ${CONFIG.exposureFloorPct} %, achat de SOL pour ${size} USDC`);
+    try {
+      await executeSwap(ctx, { side: "buy", tokenMainnet: SOL_MAINNET, amount: size, dryRun: !LIVE, refPriceUsd: md[SOL_MAINNET]?.priceUsd, log });
+      if (LIVE) st.positions[SOL_MAINNET] = { entry: md[SOL_MAINNET].priceUsd, peak: md[SOL_MAINNET].priceUsd, openedAt: now, symbol: "SOL", floor: true };
+    } catch (e) { log(`  échec de l'achat plancher : ${e.message}`); }
+    return;
+  }
+
+  if (slots <= 0) return;
+  const candidates = universe
+    .filter((m) => !held.includes(m) && md[m])
+    .filter((m) => now - (st.cooldowns[m] ?? 0) > CONFIG.reentryCooldownMin * 60e3)
+    .map((m) => ({ mint: m, ...md[m] }))
+    .filter((c) => c.liquidityUsd >= CONFIG.minLiquidityUsd && c.volumeH1 >= CONFIG.minVolumeH1Usd
+      && c.h1 >= CONFIG.minChangeH1 && c.h6 >= CONFIG.minChangeH6 && c.m5 >= CONFIG.minChangeM5)
+    .sort((a, b) => b.h1 - a.h1);
+  log(`  candidats : ${candidates.length ? candidates.slice(0, 5).map((c) => `${c.symbol} (1 h ${c.h1} %, 6 h ${c.h6} %)`).join(", ") : "aucun"}`);
+
+  let k = 0;
+  for (const c of candidates.slice(0, slots)) {
+    if (!tradeBudgetOk(k + 1)) { log("  budget de trades du jour insuffisant pour une nouvelle entrée"); break; }
+    const size = Math.floor(Math.min(value * CONFIG.positionPct, usdcAmount - 1));
+    if (size < 10) { log("  pas assez d'USDC pour entrer"); break; }
+    log(`ENTRÉE ${c.symbol} pour ${size} USDC (1 h ${c.h1} %, 6 h ${c.h6} %, 5 min ${c.m5} %, liquidité ${Math.round(c.liquidityUsd)} $)`);
+    try {
+      await executeSwap(ctx, { side: "buy", tokenMainnet: c.mint, amount: size, dryRun: !LIVE, refPriceUsd: c.priceUsd, log });
+      if (LIVE) st.positions[c.mint] = { entry: c.priceUsd, peak: c.priceUsd, openedAt: now, symbol: c.symbol };
+      k++;
+    } catch (e) { log(`  échec de l'entrée ${c.symbol} : ${e.message}`); }
+  }
+}
+
+log(`Démarrage ${LIVE ? "EN RÉEL (devnet)" : "en simulation"}${BENCH_UNIVERSE ? ", univers = tout le banc" : ""} | ${JSON.stringify(CONFIG)}`);
+const st = loadState();
+for (;;) {
+  try { await cycle(st); }
+  catch (e) { log(`ERREUR de cycle : ${e instanceof SwapRefused ? "" : e.stack?.split("\n")[0] ?? ""} ${e.message}`); }
+  saveState(st);
+  if (ONCE) break;
+  await sleep(CONFIG.cycleSec * 1000);
+}
