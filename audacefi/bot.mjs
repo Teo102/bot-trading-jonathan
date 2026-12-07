@@ -62,8 +62,55 @@ function loadState() {
 const saveState = (s) => writeFileSync(STATE_FILE, JSON.stringify(s, null, 2));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// ---------- données de marché (DexScreener, mainnet) ----------
+// ---------- données de marché (mainnet) ----------
+// DexScreener d'abord ; s'il refuse (le serveur Scaleway reçoit un 403), GeckoTerminal.
+let dexBlocked = process.env.BOT_MARKET === "gecko";
 async function marketData(mints) {
+  if (!dexBlocked) {
+    try { return await marketDataDex(mints); }
+    catch (e) { dexBlocked = true; log(`DexScreener indisponible (${e.message}), passage à GeckoTerminal`); }
+  }
+  return marketDataGecko(mints);
+}
+
+async function marketDataGecko(mints) {
+  const out = {};
+  for (let i = 0; i < mints.length; i += 30) {
+    if (i > 0) await sleep(6000); // limite publique de GeckoTerminal, on reste bien en dessous
+    const chunk = mints.slice(i, i + 30);
+    const url = `https://api.geckoterminal.com/api/v2/networks/solana/tokens/multi/${chunk.join(",")}?include=top_pools`;
+    let res;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      res = await fetch(url, { headers: { Accept: "application/json" } });
+      if (res.status !== 429) break;
+      await sleep(20000 * (attempt + 1)); // trop de requêtes : on attend et on réessaie
+    }
+    if (!res.ok) throw new Error(`GeckoTerminal HTTP ${res.status}`);
+    const j = await res.json();
+    const pools = Object.fromEntries((j.included ?? []).filter((p) => p.type === "pool").map((p) => [p.id, p]));
+    for (const t of j.data ?? []) {
+      const a = t.attributes.address;
+      if (!chunk.includes(a)) continue;
+      // Variations : la plus grosse pool dont le jeton est la base (sinon les variations seraient celles d'un autre jeton).
+      const own = (t.relationships?.top_pools?.data ?? []).map((r) => pools[r.id])
+        .filter((p) => p && p.relationships.base_token.data.id === `solana_${a}`)
+        .sort((x, y) => Number(y.attributes.reserve_in_usd) - Number(x.attributes.reserve_in_usd))[0];
+      const chg = own?.attributes.price_change_percentage ?? {};
+      out[a] = {
+        symbol: t.attributes.symbol,
+        priceUsd: Number(t.attributes.price_usd),
+        liquidityUsd: own ? Number(own.attributes.reserve_in_usd) : 0,
+        volumeH1: own ? Number(own.attributes.volume_usd?.h1 ?? 0) : 0,
+        m5: Number(chg.m5 ?? 0),
+        h1: Number(chg.h1 ?? 0),
+        h6: Number(chg.h6 ?? 0),
+      };
+    }
+  }
+  return out;
+}
+
+async function marketDataDex(mints) {
   const out = {};
   for (let i = 0; i < mints.length; i += 30) {
     const chunk = mints.slice(i, i + 30);
