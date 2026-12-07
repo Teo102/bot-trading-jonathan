@@ -17,7 +17,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path";
 import { PublicKey } from "@solana/web3.js";
 import { ROOT } from "./lib/client.mjs";
-import { TOKEN_PROGRAM_ID } from "./lib/bench.mjs";
+import { TOKEN_PROGRAM_ID, deriveAta, deriveBenchPdas } from "./lib/bench.mjs";
 import { conn, loadContext, executeSwap, tradesToday, SwapRefused } from "./lib/execute.mjs";
 
 const num = (k, d) => Number(process.env[k] ?? d);
@@ -258,17 +258,38 @@ async function cycle(st) {
     .sort((a, b) => b.h1 - a.h1);
   log(`  candidats : ${candidates.length ? candidates.slice(0, 5).map((c) => `${c.symbol} (1 h ${c.h1} %, 6 h ${c.h6} %)`).join(", ") : "aucun"}`);
 
+  // Le coffre d'AudaceFI doit détenir le jeton pour pouvoir nous le livrer. Sans coffre, le serveur
+  // répond 502 à la co-signature (constaté le 07/12 sur CLAUDIA et Pois) : on écarte ces jetons.
+  const vaultAuthority = deriveBenchPdas(new PublicKey(config.programId)).vaultAuthority;
+  async function vaultCanPay(mint, usdcIn, priceUsd) {
+    const m = config.mints.find((x) => x.mintMainnet === mint);
+    if (!m) return false;
+    try {
+      const b = await conn.getTokenAccountBalance(deriveAta(new PublicKey(m.mintDevnet), vaultAuthority));
+      return Number(b.value.uiAmountString) * priceUsd >= usdcIn * 1.2;
+    } catch { return false; }
+  }
+
   let k = 0;
-  for (const c of candidates.slice(0, slots)) {
+  for (const c of candidates) {
+    if (k >= slots) break;
     if (!tradeBudgetOk(k + 1)) { log("  budget de trades du jour insuffisant pour une nouvelle entrée"); break; }
     const size = Math.floor(Math.min(value * CONFIG.positionPct, usdcAmount - 1));
     if (size < 10) { log("  pas assez d'USDC pour entrer"); break; }
+    if (!(await vaultCanPay(c.mint, size, c.priceUsd))) {
+      log(`  ${c.symbol} écarté : le coffre AudaceFI ne peut pas livrer ce jeton (pause de 6 h)`);
+      st.cooldowns[c.mint] = now + 4 * 3600e3; // 2 h de pause normale + 4 h = 6 h
+      continue;
+    }
     log(`ENTRÉE ${c.symbol} pour ${size} USDC (1 h ${c.h1} %, 6 h ${c.h6} %, 5 min ${c.m5} %, liquidité ${Math.round(c.liquidityUsd)} $)`);
     try {
       await executeSwap(ctx, { side: "buy", tokenMainnet: c.mint, amount: size, dryRun: !LIVE, refPriceUsd: c.priceUsd, log });
       if (LIVE) st.positions[c.mint] = { entry: c.priceUsd, peak: c.priceUsd, openedAt: now, symbol: c.symbol };
       k++;
-    } catch (e) { log(`  échec de l'entrée ${c.symbol} : ${e.message}`); }
+    } catch (e) {
+      log(`  échec de l'entrée ${c.symbol} : ${e.message.split("\n")[0].slice(0, 200)} (pause de 2 h sur ce jeton)`);
+      st.cooldowns[c.mint] = now; // pas de nouvel essai à chaque cycle
+    }
   }
 }
 
