@@ -1,0 +1,38 @@
+{
+ "0x818874406f27ec266316afa5c6c5ff46dbd01577925871a32f243c32c236c833": {
+  "horodatage_resolution_utc": "2026-12-04 07:02:23.192988+00",
+  "litige": "oui",
+  "statut_uma": "resolved",
+  "lu_utc": "2026-12-07T07:29:24Z",
+  "slug": "will-trump-speak-to-emmanuel-macron-by-november-30-2026",
+  "issue_resolue": 0,
+  "annule": "non"
+ },
+ "0xe605216c7c484eb652d8fd4b0b97265d4f8ee72a3eda4ea7966f6454034378f2": {
+  "horodatage_resolution_utc": "2026-12-04 07:03:33.671066+00",
+  "litige": "non",
+  "statut_uma": "resolved",
+  "lu_utc": "2026-12-07T07:29:24Z",
+  "slug": "houthis-capture-taiz-city-by-november-30",
+  "issue_resolue": 0,
+  "annule": "non"
+ },
+ "0x3c7507dd1bc657badd37831e75cfe4865eba54f0f237129b22698791b9383f53": {
+  "horodatage_resolution_utc": "2026-12-07 00:31:56.899047+00",
+  "litige": "oui",
+  "statut_uma": "resolved",
+  "lu_utc": "2026-12-07T07:29:24Z",
+  "slug": "us-x-iran-effective-ceasefire-by-november-22-20261108",
+  "issue_resolue": 0,
+  "annule": "non"
+ },
+ "0xea7f75f9bdedef80577109cf375cdb271b83d19b4e618288e03e0186200f2f4c": {
+  "horodatage_resolution_utc": "2026-12-04 07:06:03.011243+00",
+  "litige": "non",
+  "statut_uma": "resolved",
+  "lu_utc": "2026-12-07T07:29:24Z",
+  "slug": "houthis-enter-aden-by-november-30-2026",
+  "issue_resolue": 0,
+  "annule": "non"
+ }
+}

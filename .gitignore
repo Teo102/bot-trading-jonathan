@@ -34,3 +34,6 @@ systeme-trading/strategies/*/user_data/*
 
 # Journaux du screener cités comme sources par ses rapports
 !systeme-trading/data_engineering/resultats/*.log
+
+# Sauvegardes locales brutes du serveur Scaleway (donnees live + cles eventuelles)
+sauvegardes_serveur_scaleway/
