@@ -1,0 +1,45 @@
+{
+  "seasonId": "a93fdb6b-10d2-4bfc-9e0a-e374613d5e3a",
+  "season": 4,
+  "seasonStatus": "finalized",
+  "category": "degen",
+  "division": "C",
+  "mode": "final",
+  "provisional": false,
+  "totalPlayers": 1,
+  "activePlayers": 1,
+  "forfeit": 0,
+  "dq": 0,
+  "inactive": 0,
+  "medianPerf": 0,
+  "promoCutline": null,
+  "relegCutline": null,
+  "fullLeaderboard": [
+    {
+      "rank": 1,
+      "accountId": "3c96a919-6f7a-49e2-be01-7b56c2605b2a",
+      "name": "RUNECLAW001",
+      "avatarId": "monogram",
+      "performance": 0,
+      "mdd": 0,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        2.813012950000011,
+        0
+      ],
+      "auraTotal": 2178,
+      "level": 11,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Silver"
+        }
+      ],
+      "stableExposure": 1,
+      "walletValueUsdc": 10281.3
+    }
+  ]
+}

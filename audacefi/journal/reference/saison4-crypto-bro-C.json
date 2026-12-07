@@ -1,0 +1,634 @@
+{
+  "seasonId": "a93fdb6b-10d2-4bfc-9e0a-e374613d5e3a",
+  "season": 4,
+  "seasonStatus": "finalized",
+  "category": "crypto-bro",
+  "division": "C",
+  "mode": "final",
+  "provisional": false,
+  "totalPlayers": 21,
+  "activePlayers": 21,
+  "forfeit": 0,
+  "dq": 0,
+  "inactive": 0,
+  "medianPerf": -10.159471531869286,
+  "promoCutline": 0,
+  "relegCutline": null,
+  "fullLeaderboard": [
+    {
+      "rank": 1,
+      "accountId": "45bdcf8a-0f82-4af2-8c21-93fc6da6bfe6",
+      "name": "kuffal",
+      "avatarId": "gen-01",
+      "performance": 1.9256952765570161,
+      "mdd": -16.281549049948914,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": true,
+      "seasonHistory": [
+        1.8789327097179547,
+        -15.84901702728015,
+        0.1608413028617359,
+        1.9256952765570161
+      ],
+      "auraTotal": 9310,
+      "level": 22,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "division-elite",
+          "tier": "Platinum"
+        },
+        {
+          "medalId": "daily-ritual",
+          "tier": "Gold"
+        },
+        {
+          "medalId": "division-tenure",
+          "tier": "Bronze"
+        }
+      ],
+      "stableExposure": 0.24166250673078837,
+      "walletValueUsdc": 8158.67
+    },
+    {
+      "rank": 2,
+      "accountId": "800f3b90-2bb0-4e5c-bf44-723acb4049d9",
+      "name": "Tebaklah",
+      "avatarId": "gen-01",
+      "performance": 0,
+      "mdd": 0,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": true,
+      "seasonHistory": [
+        0,
+        0,
+        0
+      ],
+      "auraTotal": 6235,
+      "level": 18,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Gold"
+        },
+        {
+          "medalId": "division-elite",
+          "tier": "Gold"
+        }
+      ],
+      "stableExposure": 1,
+      "walletValueUsdc": 10000
+    },
+    {
+      "rank": 3,
+      "accountId": "e2dbec31-490b-4115-9ae0-2b5bf9ffcd58",
+      "name": "Raju67",
+      "avatarId": "monogram",
+      "performance": 0,
+      "mdd": 0,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": true,
+      "seasonHistory": [
+        -11.19748456249657,
+        0,
+        -6.226093183969262,
+        0
+      ],
+      "auraTotal": 4645,
+      "level": 16,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "division-elite",
+          "tier": "Gold"
+        },
+        {
+          "medalId": "daily-ritual",
+          "tier": "Silver"
+        }
+      ],
+      "stableExposure": 0.9999999999999999,
+      "walletValueUsdc": 7571.8
+    },
+    {
+      "rank": 4,
+      "accountId": "3c96a919-6f7a-49e2-be01-7b56c2605b2a",
+      "name": "RUNECLAW001",
+      "avatarId": "monogram",
+      "performance": 0,
+      "mdd": 0,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        0.18236159000000043,
+        0
+      ],
+      "auraTotal": 2178,
+      "level": 11,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Silver"
+        }
+      ],
+      "stableExposure": 1,
+      "walletValueUsdc": 10018.24
+    },
+    {
+      "rank": 5,
+      "accountId": "8b0b710d-64da-44aa-8052-7bef6763d626",
+      "name": "Chino92",
+      "avatarId": "gen-12",
+      "performance": 0,
+      "mdd": 0,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        0,
+        0,
+        0
+      ],
+      "auraTotal": 3435,
+      "level": 14,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Gold"
+        }
+      ],
+      "stableExposure": 1,
+      "walletValueUsdc": 10000
+    },
+    {
+      "rank": 6,
+      "accountId": "911a5e69-b01c-453a-a314-ccf28fc734c0",
+      "name": "0xsp",
+      "avatarId": "gen-12",
+      "performance": 0,
+      "mdd": 0,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "auraTotal": 680,
+      "level": 5,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Bronze"
+        }
+      ],
+      "stableExposure": 1,
+      "walletValueUsdc": 10000
+    },
+    {
+      "rank": 7,
+      "accountId": "15d315aa-7aa8-41cf-921d-e8c0f1c9d245",
+      "name": "nyxruneai",
+      "avatarId": "monogram",
+      "performance": -2.1302134088392934,
+      "mdd": -4.271513712739004,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        -1.354815689999996,
+        -1.6270876082060008,
+        -2.1302134088392934
+      ],
+      "auraTotal": 2360,
+      "level": 11,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "comeback",
+          "tier": "Bronze"
+        },
+        {
+          "medalId": "division-tenure",
+          "tier": "Bronze"
+        },
+        {
+          "medalId": "underdog-persistence",
+          "tier": "Bronze"
+        }
+      ],
+      "stableExposure": 0.8932061766362278,
+      "walletValueUsdc": 9497.3
+    },
+    {
+      "rank": 8,
+      "accountId": "a273a538-30a2-420a-a199-5ed179a56263",
+      "name": "Rashh57",
+      "avatarId": "gen-03",
+      "performance": -4.865367060554612,
+      "mdd": -7.467307417204556,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        -5.263471540701942,
+        -0.891048712313788,
+        -4.860826251970363,
+        -4.865367060554612
+      ],
+      "auraTotal": 4371,
+      "level": 16,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Gold"
+        }
+      ],
+      "stableExposure": 0.7667661520040463,
+      "walletValueUsdc": 7756.89
+    },
+    {
+      "rank": 9,
+      "accountId": "ef639dac-4257-4200-8a67-c64668be4312",
+      "name": "kkc",
+      "avatarId": "gen-01",
+      "performance": -7.469467902422908,
+      "mdd": -15.197513428660859,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        -0.4539740883192352,
+        -7.599065531341018,
+        -1.9361300205462668,
+        -7.469467902422908
+      ],
+      "auraTotal": 1995,
+      "level": 10,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Silver"
+        }
+      ],
+      "stableExposure": 0.991151549056136,
+      "walletValueUsdc": 8759.43
+    },
+    {
+      "rank": 10,
+      "accountId": "90bbeee1-4535-4ac1-96c1-d6b815bcf698",
+      "name": "Bigcokes",
+      "avatarId": "gen-03",
+      "performance": -8.593007774487834,
+      "mdd": -11.503214264322693,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        -0.1998999999999796,
+        -6.499390199849706,
+        -4.133234355109326,
+        -8.593007774487834
+      ],
+      "auraTotal": 1206,
+      "level": 8,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Bronze"
+        }
+      ],
+      "stableExposure": 0.9415946257295026,
+      "walletValueUsdc": 8187.9
+    },
+    {
+      "rank": 11,
+      "accountId": "4008598c-9187-4669-ad2a-2b3465e4188d",
+      "name": "dipankar",
+      "avatarId": "gen-04",
+      "performance": -10.159471531869286,
+      "mdd": -14.752576719969197,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        0,
+        0,
+        0,
+        -10.159471531869286
+      ],
+      "auraTotal": 3420,
+      "level": 14,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Gold"
+        }
+      ],
+      "stableExposure": 0.9955007338775723,
+      "walletValueUsdc": 9028.69
+    },
+    {
+      "rank": 12,
+      "accountId": "418c5dcc-3610-4318-8a50-e8aea67ff67d",
+      "name": "duc",
+      "avatarId": "gen-02",
+      "performance": -10.408597718226087,
+      "mdd": -14.633870108191394,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        -10.408597718226087
+      ],
+      "auraTotal": 3510,
+      "level": 14,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Gold"
+        }
+      ],
+      "stableExposure": 0.5156393424798794,
+      "walletValueUsdc": 8941.23
+    },
+    {
+      "rank": 13,
+      "accountId": "769b9ba4-439d-43dc-9622-4f75d3ce531c",
+      "name": "cunyas",
+      "avatarId": "gen-09",
+      "performance": -12.406949341870249,
+      "mdd": -24.637301585045467,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        -6.1890762667252055,
+        -7.477526654368946,
+        -12.406949341870249
+      ],
+      "auraTotal": 1995,
+      "level": 10,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Silver"
+        }
+      ],
+      "stableExposure": 0.974146507320109,
+      "walletValueUsdc": 7418.98
+    },
+    {
+      "rank": 14,
+      "accountId": "859ee112-675c-4f40-a6f9-ca97a3a77afe",
+      "name": "Clems",
+      "avatarId": "gen-03",
+      "performance": -15.032199219656459,
+      "mdd": -24.677454020358443,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        -8.999949533053297,
+        0.3196500688844213,
+        -15.032199219656459
+      ],
+      "auraTotal": 75,
+      "level": 1,
+      "prestigeLevel": 0,
+      "stableExposure": 0.9878997386671917,
+      "walletValueUsdc": 7866.71
+    },
+    {
+      "rank": 15,
+      "accountId": "5b9821c2-1d39-4f9b-ac7b-3ccd39c07afe",
+      "name": "cuucuan",
+      "avatarId": "gen-01",
+      "performance": -15.204154072283673,
+      "mdd": -27.599115282714,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        -0.4549263869892443,
+        -1.704624179680754,
+        -4.266834250184829,
+        -15.204154072283673
+      ],
+      "auraTotal": 3780,
+      "level": 14,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Silver"
+        },
+        {
+          "medalId": "division-tenure",
+          "tier": "Bronze"
+        },
+        {
+          "medalId": "underdog-persistence",
+          "tier": "Bronze"
+        }
+      ],
+      "stableExposure": 0.12856150104239056,
+      "walletValueUsdc": 7943.78
+    },
+    {
+      "rank": 16,
+      "accountId": "d884186b-cae8-4df5-94e4-793f1723814c",
+      "name": "Slava",
+      "avatarId": "gen-09",
+      "performance": -15.817895019844356,
+      "mdd": -22.726041494934147,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        -8.017580239036763,
+        -2.238647314691409,
+        -15.817895019844356
+      ],
+      "auraTotal": 4140,
+      "level": 15,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Gold"
+        }
+      ],
+      "stableExposure": 0.9930432386255078,
+      "walletValueUsdc": 6942.83
+    },
+    {
+      "rank": 17,
+      "accountId": "30c68f45-0cc5-4d07-a4b2-f0e68c415e2a",
+      "name": "Linieee",
+      "avatarId": "gen-12",
+      "performance": -17.041533367052704,
+      "mdd": -23.806412999217514,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        0,
+        -11.655959719926285,
+        -1.2323179062415983,
+        -17.041533367052704
+      ],
+      "auraTotal": 3675,
+      "level": 14,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Gold"
+        }
+      ],
+      "stableExposure": 0.18297939122668883,
+      "walletValueUsdc": 7003.68
+    },
+    {
+      "rank": 18,
+      "accountId": "056c8654-4753-453b-8c52-e6abd26445f5",
+      "name": "acala",
+      "avatarId": "gen-09",
+      "performance": -20.061635268538186,
+      "mdd": -28.597366993938977,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        -9.363856108622972,
+        -2.8661660955350476,
+        -1.8680684239925371,
+        -20.061635268538186
+      ],
+      "auraTotal": 3525,
+      "level": 14,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Gold"
+        }
+      ],
+      "stableExposure": 0.9912218842651812,
+      "walletValueUsdc": 6400.98
+    },
+    {
+      "rank": 19,
+      "accountId": "2e9b8a49-aa0c-48c8-9a4d-fc1575823071",
+      "name": "diceekey",
+      "avatarId": "gen-07",
+      "performance": -20.193155315286955,
+      "mdd": -25.601916589861347,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        -1.0134203362663998,
+        -10.117877512032752,
+        -1.936130020546252,
+        -20.193155315286955
+      ],
+      "auraTotal": 5727,
+      "level": 18,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Gold"
+        },
+        {
+          "medalId": "underdog-persistence",
+          "tier": "Bronze"
+        },
+        {
+          "medalId": "season-finisher",
+          "tier": "Bronze"
+        }
+      ],
+      "stableExposure": 0.4044475330090341,
+      "walletValueUsdc": 7202.28
+    },
+    {
+      "rank": 20,
+      "accountId": "8eb18f8d-f98d-4e55-9804-bbe132cb6b9b",
+      "name": "juraganjepe",
+      "avatarId": "gen-12",
+      "performance": -20.70477292239857,
+      "mdd": -28.965733141099946,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        -5.7700399642539635,
+        -2.8587601896735,
+        -5.8330324146185335,
+        -20.70477292239857
+      ],
+      "auraTotal": 1011,
+      "level": 7,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "daily-ritual",
+          "tier": "Bronze"
+        }
+      ],
+      "stableExposure": 0.9927731883342445,
+      "walletValueUsdc": 6562
+    },
+    {
+      "rank": 21,
+      "accountId": "e10c13e2-e41b-4c33-b618-b9ddc44c63be",
+      "name": "QuietMomentum",
+      "avatarId": "monogram",
+      "performance": -20.76995703171704,
+      "mdd": -27.624124031452734,
+      "status": "active",
+      "result": "safe",
+      "topTenPercent": false,
+      "seasonHistory": [
+        9.289386969999997,
+        1.9225780089486288,
+        2.375692961421253,
+        -20.76995703171704
+      ],
+      "auraTotal": 5440,
+      "level": 17,
+      "prestigeLevel": 0,
+      "pins": [
+        {
+          "medalId": "division-elite",
+          "tier": "Platinum"
+        },
+        {
+          "medalId": "season-finisher",
+          "tier": "Bronze"
+        }
+      ],
+      "stableExposure": 0.060148716748094515,
+      "walletValueUsdc": 9035.15
+    }
+  ]
+}
