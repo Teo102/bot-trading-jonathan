@@ -27,3 +27,9 @@ Le paquet `@audacefi/bench-client` cité par AudaceFI n'est pas publié sur npm 
 Toutes les 5 minutes, le bot lit les soldes réels du portefeuille sur le devnet et les prix du marché sur DexScreener. Il entre sur les jetons éligibles qui montent sur 1 h et 6 h sans chuter sur 5 min (liquidité au moins 50 000 $, volume sur 1 h au moins 25 000 $), avec 2 positions au plus et 15 % du portefeuille chacune. Il sort à -5 % du prix d'entrée, ou à -4 % du plus haut une fois +6 % atteint. Il passe tout en USDC et s'arrête pour la journée si le portefeuille perd 2 % depuis minuit UTC. Il n'entre plus 14 h avant la fin et revend tout 2 h avant la fin, car la photo finale exige 100 % d'USDC. Un devis AudaceFI à plus de 3 % du prix du marché est refusé. Les réglages se changent par variables d'environnement (`BOT_STOP_LOSS`, `BOT_POSITION_PCT`, etc., voir le haut de `bot.mjs`). Le journal est dans `audacefi/journal/bot.log` et `audacefi/journal/trades.jsonl`.
 
 Aucune de ces règles n'a été validée par un backtest. La saison sert à tester le bot en conditions réelles, sans argent réel.
+
+## Bilan avec coûts réels
+
+    node audacefi/bilan.mjs
+
+Affiche le résultat AudaceFI et, à côté, trois estimations de ce que la même suite d'échanges aurait donné sur le vrai réseau, avec un coût total par échange de 0,4 %, 0,6 % ou 1,0 % (frais de la pool, impact sur le prix et robots en plus des 0,10 % d'AudaceFI). Lecture seule, sans effet sur le bot.
