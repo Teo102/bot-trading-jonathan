@@ -17,9 +17,9 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PublicKey } from "@solana/web3.js";
-import { ROOT } from "./lib/client.mjs";
+import { ROOT, api } from "./lib/client.mjs";
 import { TOKEN_PROGRAM_ID, deriveAta, deriveBenchPdas } from "./lib/bench.mjs";
-import { conn, loadContext, executeSwap, tradesToday, SwapRefused } from "./lib/execute.mjs";
+import { conn, loadContext, executeSwap, tradesToday, SwapRefused, JOURNAL } from "./lib/execute.mjs";
 
 const num = (k, d) => Number(process.env[k] ?? d);
 const CONFIG = {
@@ -139,6 +139,36 @@ async function marketDataDex(mints) {
 }
 
 // ---------- soldes réels sur le devnet ----------
+// ---------- prix AudaceFI (ceux des exécutions et du classement) ----------
+async function audacePrices(mints) {
+  if (!mints.length) return {};
+  try {
+    const r = await api(`/v1/market/prices?mints=${mints.join(",")}`);
+    const out = {};
+    for (const [m, p] of Object.entries(r.prices ?? {})) if (p.status === "priced" && p.priceUsd > 0) out[m] = p.priceUsd;
+    return out;
+  } catch (e) { log(`  prix AudaceFI indisponibles (${e.message}), repli sur le marché`); return {}; }
+}
+
+// Positions ouvertes avant le correctif du 08/12 : leur prix d'entrée venait de GeckoTerminal.
+// On le remplace par le prix réellement payé (dernier achat confirmé du journal) et on repart
+// du prix AudaceFI courant pour le plus haut.
+function rebaseEntries(st, held, ap) {
+  let trades = null;
+  for (const m of held) {
+    const pos = st.positions[m];
+    if (!pos || pos.entrySource === "audacefi") continue;
+    trades ??= (() => { try { return readFileSync(JOURNAL, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } })();
+    const buy = trades.filter((t) => t.status === "confirmed" && t.side === "buy" && t.tokenMainnet === m).pop();
+    if (!buy?.priceUsd) continue;
+    const old = pos.entry;
+    pos.entry = buy.priceUsd;
+    pos.peak = Math.max(buy.priceUsd, ap[m] ?? 0);
+    pos.entrySource = "audacefi";
+    log(`  ${pos.symbol} : prix d'entrée recalé sur le prix payé ${buy.priceUsd} (au lieu de ${old} vu sur le marché)`);
+  }
+}
+
 async function holdings(ctx) {
   const devToMain = Object.fromEntries(ctx.config.mints.map((m) => [m.mintDevnet, m]));
   const res = await conn.getParsedTokenAccountsByOwner(ctx.player, { programId: TOKEN_PROGRAM_ID });
@@ -178,8 +208,15 @@ async function cycle(st) {
   const held = Object.keys(bal).filter((m) => m !== usdc);
   const md = await marketData([...new Set([...universe, ...held, SOL_MAINNET])]);
 
+  // Prix des positions : ceux d'AudaceFI (Jupiter), qui servent aux exécutions et au classement.
+  // GeckoTerminal ne sert plus qu'à repérer les hausses. Repli sur GeckoTerminal si AudaceFI n'a pas de prix.
+  const ap = await audacePrices(held);
+  const px = (m) => ap[m] ?? md[m]?.priceUsd;
+  const sym = (m) => md[m]?.symbol ?? st.positions[m]?.symbol ?? m.slice(0, 6);
+  rebaseEntries(st, held, ap);
+
   const usdcAmount = bal[usdc]?.amount ?? 0;
-  const positionsValue = held.reduce((s, m) => s + (md[m] ? bal[m].amount * md[m].priceUsd : 0), 0);
+  const positionsValue = held.reduce((s, m) => s + (px(m) ? bal[m].amount * px(m) : 0), 0);
   const value = usdcAmount + positionsValue;
   const exposurePct = value > 0 ? (positionsValue / value) * 100 : 0;
   if (season) { st.exposure.sum += exposurePct; st.exposure.n += 1; }
@@ -195,12 +232,11 @@ async function cycle(st) {
   log(`valeur ${value.toFixed(2)} USDC (USDC ${usdcAmount.toFixed(2)}, positions ${positionsValue.toFixed(2)}) | jour ${dayPnlPct.toFixed(2)} % | exposition ${exposurePct.toFixed(1)} % (moy. ${avgExposure.toFixed(1)} %) | trades ${nTrades}/${maxTrades} | fin dans ${hoursLeft.toFixed(1)} h | univers ${universe.length}`);
 
   const sellAll = async (mint, reason) => {
-    const m = md[mint];
-    const label = m?.symbol ?? mint.slice(0, 6);
-    if (m && bal[mint].amount * m.priceUsd < CONFIG.dustUsd) return; // poussière tolérée
+    const label = sym(mint);
+    if (px(mint) && bal[mint].amount * px(mint) < CONFIG.dustUsd) return; // poussière tolérée
     log(`SORTIE ${label} : ${reason}`);
     try {
-      await executeSwap(ctx, { side: "sell", tokenMainnet: mint, amountRaw: bal[mint].raw, dryRun: !LIVE, refPriceUsd: m?.priceUsd, maxDeviation: 0.08, log });
+      await executeSwap(ctx, { side: "sell", tokenMainnet: mint, amountRaw: bal[mint].raw, dryRun: !LIVE, refPriceUsd: px(mint), maxDeviation: 0.08, log });
       if (LIVE) { delete st.positions[mint]; st.cooldowns[mint] = now; }
     } catch (e) { log(`  échec de la sortie ${label} : ${e.message}`); }
   };
@@ -223,18 +259,18 @@ async function cycle(st) {
 
   // 3. Stops sur les positions ouvertes.
   for (const m of held) {
-    const px = md[m]?.priceUsd;
-    if (!px) { log(`  pas de prix de marché pour ${m.slice(0, 6)}, position gardée`); continue; }
-    const pos = (st.positions[m] ??= { entry: px, peak: px, openedAt: now, symbol: md[m].symbol, adopted: true });
-    pos.peak = Math.max(pos.peak, px);
-    const gain = px / pos.entry - 1;
-    const fromPeak = px / pos.peak - 1;
+    const p = px(m);
+    if (!p) { log(`  pas de prix pour ${sym(m)}, position gardée`); continue; }
+    const pos = (st.positions[m] ??= { entry: p, peak: p, openedAt: now, symbol: sym(m), adopted: true, entrySource: ap[m] ? "audacefi" : "marche" });
+    pos.peak = Math.max(pos.peak, p);
+    const gain = p / pos.entry - 1;
+    const fromPeak = p / pos.peak - 1;
     if (gain <= -CONFIG.stopLoss) await sellAll(m, `stop de perte (${(gain * 100).toFixed(1)} %)`);
     else if (pos.peak / pos.entry - 1 >= CONFIG.trailStart && fromPeak <= -CONFIG.trail) await sellAll(m, `stop suiveur (${(fromPeak * 100).toFixed(1)} % depuis le plus haut, gain ${(gain * 100).toFixed(1)} %)`);
     else if (!pos.floor && (now - pos.openedAt) / 3.6e6 >= CONFIG.timeStopHours && gain < CONFIG.timeStopMinGain) {
       await sellAll(m, `sortie par le temps (${((now - pos.openedAt) / 3.6e6).toFixed(1)} h, gain ${(gain * 100).toFixed(1)} % < ${CONFIG.timeStopMinGain * 100} %)`);
     }
-    else log(`  garde ${md[m].symbol} : ${(gain * 100).toFixed(1)} % depuis l'entrée, ${(fromPeak * 100).toFixed(1)} % depuis le plus haut`);
+    else log(`  garde ${sym(m)} : ${(gain * 100).toFixed(1)} % depuis l'entrée, ${(fromPeak * 100).toFixed(1)} % depuis le plus haut (prix ${ap[m] ? "AudaceFI" : "marché"})`);
   }
 
   // 4. Entrées.
@@ -248,8 +284,8 @@ async function cycle(st) {
     const size = Math.floor(value * 0.2);
     log(`PLANCHER D'EXPOSITION : moyenne ${avgExposure.toFixed(1)} % < ${CONFIG.exposureFloorPct} %, achat de SOL pour ${size} USDC`);
     try {
-      await executeSwap(ctx, { side: "buy", tokenMainnet: SOL_MAINNET, amount: size, dryRun: !LIVE, refPriceUsd: md[SOL_MAINNET]?.priceUsd, log });
-      if (LIVE) st.positions[SOL_MAINNET] = { entry: md[SOL_MAINNET].priceUsd, peak: md[SOL_MAINNET].priceUsd, openedAt: now, symbol: "SOL", floor: true };
+      const r = await executeSwap(ctx, { side: "buy", tokenMainnet: SOL_MAINNET, amount: size, dryRun: !LIVE, refPriceUsd: md[SOL_MAINNET]?.priceUsd, log });
+      if (LIVE) st.positions[SOL_MAINNET] = { entry: r.priceUsd, peak: r.priceUsd, openedAt: now, symbol: "SOL", floor: true, entrySource: "audacefi" };
     } catch (e) { log(`  échec de l'achat plancher : ${e.message}`); }
     return;
   }
@@ -289,8 +325,9 @@ async function cycle(st) {
     }
     log(`ENTRÉE ${c.symbol} pour ${size} USDC (1 h ${c.h1} %, 6 h ${c.h6} %, 5 min ${c.m5} %, liquidité ${Math.round(c.liquidityUsd)} $)`);
     try {
-      await executeSwap(ctx, { side: "buy", tokenMainnet: c.mint, amount: size, dryRun: !LIVE, refPriceUsd: c.priceUsd, log });
-      if (LIVE) st.positions[c.mint] = { entry: c.priceUsd, peak: c.priceUsd, openedAt: now, symbol: c.symbol };
+      const r = await executeSwap(ctx, { side: "buy", tokenMainnet: c.mint, amount: size, dryRun: !LIVE, refPriceUsd: c.priceUsd, log });
+      // Prix d'entrée = prix réellement payé (devis AudaceFI), pas le prix du marché vu par GeckoTerminal.
+      if (LIVE) st.positions[c.mint] = { entry: r.priceUsd, peak: r.priceUsd, openedAt: now, symbol: c.symbol, entrySource: "audacefi" };
       k++;
     } catch (e) {
       log(`  échec de l'entrée ${c.symbol} : ${e.message.split("\n")[0].slice(0, 200)} (pause de 2 h sur ce jeton)`);
