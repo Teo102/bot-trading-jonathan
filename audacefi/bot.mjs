@@ -9,7 +9,8 @@
 // Règles (modifiables par variables d'environnement, voir CONFIG) :
 //   entrée   : jeton éligible, liquidité et volume suffisants, hausse sur 1 h et 6 h, pas de chute sur 5 min ;
 //              on prend les plus fortes hausses sur 1 h, 2 positions au plus, 15 % du portefeuille chacune.
-//   sortie   : stop à -5 % du prix d'entrée, stop suiveur à -4 % du plus haut dès +6 %.
+//   sortie   : stop à -5 % du prix d'entrée, stop suiveur à -4 % du plus haut dès +6 %,
+//              sortie par le temps si la position n'a pas pris +2 % après 12 h (ajoutée le 08/12/2026).
 //   journée  : arrêt et tout en USDC si le portefeuille perd 2 % depuis minuit UTC (engagement AudaceFI).
 //   saison   : plus d'entrée 14 h avant la fin, tout revendu 2 h avant la fin (la photo finale exige 100 % USDC).
 //   plancher : si l'exposition moyenne reste sous 3 % à J-1, une position SOL de 20 % jusqu'à la sortie finale.
@@ -28,6 +29,8 @@ const CONFIG = {
   stopLoss: num("BOT_STOP_LOSS", 0.05),
   trailStart: num("BOT_TRAIL_START", 0.06),
   trail: num("BOT_TRAIL", 0.04),
+  timeStopHours: num("BOT_TIME_STOP_H", 12),
+  timeStopMinGain: num("BOT_TIME_STOP_MIN_GAIN", 0.02),
   minLiquidityUsd: num("BOT_MIN_LIQ", 50000),
   minVolumeH1Usd: num("BOT_MIN_VOL_H1", 25000),
   minChangeH1: num("BOT_MIN_H1", 2),
@@ -228,6 +231,9 @@ async function cycle(st) {
     const fromPeak = px / pos.peak - 1;
     if (gain <= -CONFIG.stopLoss) await sellAll(m, `stop de perte (${(gain * 100).toFixed(1)} %)`);
     else if (pos.peak / pos.entry - 1 >= CONFIG.trailStart && fromPeak <= -CONFIG.trail) await sellAll(m, `stop suiveur (${(fromPeak * 100).toFixed(1)} % depuis le plus haut, gain ${(gain * 100).toFixed(1)} %)`);
+    else if (!pos.floor && (now - pos.openedAt) / 3.6e6 >= CONFIG.timeStopHours && gain < CONFIG.timeStopMinGain) {
+      await sellAll(m, `sortie par le temps (${((now - pos.openedAt) / 3.6e6).toFixed(1)} h, gain ${(gain * 100).toFixed(1)} % < ${CONFIG.timeStopMinGain * 100} %)`);
+    }
     else log(`  garde ${md[m].symbol} : ${(gain * 100).toFixed(1)} % depuis l'entrée, ${(fromPeak * 100).toFixed(1)} % depuis le plus haut`);
   }
 
