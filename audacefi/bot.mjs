@@ -29,9 +29,11 @@ const CONFIG = {
   stopLoss: num("BOT_STOP_LOSS", 0.05),
   trailStart: num("BOT_TRAIL_START", 0.06),
   trail: num("BOT_TRAIL", 0.04),
+  breakevenAt: num("BOT_BREAKEVEN_AT", 0.04), // une fois +4 % atteint, le stop remonte au prix d'entrée
+  breakevenLock: num("BOT_BREAKEVEN_LOCK", 0.003), // +0,3 % pour couvrir les frais aller-retour
   timeStopHours: num("BOT_TIME_STOP_H", 12),
   timeStopMinGain: num("BOT_TIME_STOP_MIN_GAIN", 0.02),
-  minLiquidityUsd: num("BOT_MIN_LIQ", 50000),
+  minLiquidityUsd: num("BOT_MIN_LIQ", 1000000),
   minVolumeH1Usd: num("BOT_MIN_VOL_H1", 25000),
   minChangeH1: num("BOT_MIN_H1", 2),
   minChangeH6: num("BOT_MIN_H6", 0),
@@ -267,6 +269,7 @@ async function cycle(st) {
     const fromPeak = p / pos.peak - 1;
     if (gain <= -CONFIG.stopLoss) await sellAll(m, `stop de perte (${(gain * 100).toFixed(1)} %)`);
     else if (pos.peak / pos.entry - 1 >= CONFIG.trailStart && fromPeak <= -CONFIG.trail) await sellAll(m, `stop suiveur (${(fromPeak * 100).toFixed(1)} % depuis le plus haut, gain ${(gain * 100).toFixed(1)} %)`);
+    else if (!pos.floor && pos.peak / pos.entry - 1 >= CONFIG.breakevenAt && gain <= CONFIG.breakevenLock) await sellAll(m, `stop au prix d'entrée (plus haut ${((pos.peak / pos.entry - 1) * 100).toFixed(1)} %, gain ${(gain * 100).toFixed(1)} %)`);
     else if (!pos.floor && (now - pos.openedAt) / 3.6e6 >= CONFIG.timeStopHours && gain < CONFIG.timeStopMinGain) {
       await sellAll(m, `sortie par le temps (${((now - pos.openedAt) / 3.6e6).toFixed(1)} h, gain ${(gain * 100).toFixed(1)} % < ${CONFIG.timeStopMinGain * 100} %)`);
     }
@@ -298,7 +301,7 @@ async function cycle(st) {
     .filter((c) => c.liquidityUsd >= CONFIG.minLiquidityUsd && c.volumeH1 >= CONFIG.minVolumeH1Usd
       && c.h1 >= CONFIG.minChangeH1 && c.h6 >= CONFIG.minChangeH6 && c.m5 >= CONFIG.minChangeM5)
     .sort((a, b) => b.h1 - a.h1);
-  log(`  candidats : ${candidates.length ? candidates.slice(0, 5).map((c) => `${c.symbol} (1 h ${c.h1} %, 6 h ${c.h6} %)`).join(", ") : "aucun"}`);
+  log(`  candidats (${candidates.length}) : ${candidates.length ? candidates.slice(0, 5).map((c) => `${c.symbol} (1 h ${c.h1} %, 6 h ${c.h6} %)`).join(", ") : "aucun"}`);
 
   // Le coffre d'AudaceFI doit détenir le jeton pour pouvoir nous le livrer. Sans coffre, le serveur
   // répond 502 à la co-signature (constaté le 07/12 sur CLAUDIA et Pois) : on écarte ces jetons.
