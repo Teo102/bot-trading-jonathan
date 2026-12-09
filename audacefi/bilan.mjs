@@ -80,3 +80,29 @@ for (const f of fermes) {
 }
 const gagnants = fermes.filter((f) => f.vente > f.achat).length;
 if (fermes.length) console.log(`  gagnants ${gagnants}/${fermes.length} chez AudaceFI, ${fermes.filter((f) => f.vente - f.achat - (f.achat + f.vente) * 0.005 > 0).length}/${fermes.length} avec les coûts réels (central)`);
+
+// ---------- comparaison avec le bot fantôme (portefeuille papier, sans limite d'échanges, coûts réels) ----------
+let fant = null;
+try { fant = JSON.parse(readFileSync(new URL("./journal/fantome-state.json", import.meta.url), "utf8")); } catch {}
+if (fant?.live0) {
+  const mintsF = Object.keys(fant.positions);
+  let prixF = {};
+  if (mintsF.length) {
+    const r = await api(`/v1/market/prices?mints=${mintsF.join(",")}`);
+    for (const [m, p] of Object.entries(r.prices ?? {})) if (p.status === "priced") prixF[m] = p.priceUsd;
+  }
+  const valF = fant.usdc + mintsF.reduce((s, m) => s + fant.positions[m].qty * (prixF[m] ?? fant.positions[m].entry), 0);
+  const capF = 10000;
+  // Bot réel sur la même période : variation de valeur, puis la même chose avec 0,6 % par échange.
+  const depuis = trades.filter((t) => t.ts >= fant.startedAt);
+  const volDepuis = depuis.reduce((s, t) => s + (t.side === "buy" ? t.amountIn : (t.amountOut ?? 0)), 0);
+  const reelAfi = valeur - fant.live0.value;
+  const reelCouts = reelAfi - volDepuis * (0.006 - FRAIS_AUDACEFI);
+  const p0 = (x, base) => `${x >= 0 ? "+" : ""}${((x / base) * 100).toFixed(2)} %`;
+  const h = (Date.now() - Date.parse(fant.startedAt)) / 3.6e6;
+  console.log("");
+  console.log(`Fantôme depuis le ${fant.startedAt.slice(5, 16).replace("T", " ")} UTC (${h.toFixed(1)} h), même période pour les trois lignes`);
+  console.log(`  Bot réel, résultat AudaceFI          ${usd(reelAfi).padStart(14)}  ${p0(reelAfi, fant.live0.value)}   ${depuis.length} échanges`);
+  console.log(`  Bot réel, coûts réels (0,6 %)        ${usd(reelCouts).padStart(14)}  ${p0(reelCouts, fant.live0.value)}`);
+  console.log(`  Fantôme sans limite, coûts réels      ${usd(valF - capF).padStart(14)}  ${p0(valF - capF, capF)}   ${fant.nSwaps} échanges, ${fant.costsPaid.toFixed(2)} USDC de coûts`);
+}

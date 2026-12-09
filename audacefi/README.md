@@ -33,3 +33,7 @@ Aucune de ces règles n'a été validée par un backtest. La saison sert à test
     node audacefi/bilan.mjs
 
 Affiche le résultat AudaceFI et, à côté, trois estimations de ce que la même suite d'échanges aurait donné sur le vrai réseau, avec un coût total par échange de 0,4 %, 0,6 % ou 1,0 % (frais de la pool, impact sur le prix et robots en plus des 0,10 % d'AudaceFI). Lecture seule, sans effet sur le bot.
+
+## Bot fantôme
+
+`fantome.mjs` rejoue en papier les mêmes signaux et les mêmes règles que le bot réel, sans limite d'échanges par jour et avec 0,6 % de coûts par échange (réglable par `FANTOME_COST`). Il ne passe aucun ordre et ne lit pas la clé du portefeuille. Sur le serveur il tourne dans le service `audacefi-fantome` ; son journal est dans `journal/fantome.log` et `journal/fantome-trades.jsonl`. `bilan.mjs` affiche à la fin la comparaison avec le bot réel sur la même période.

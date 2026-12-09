@@ -1,2 +1,6 @@
 node_modules/
 journal/bot-state-simulation.json
+journal/fantome-state.json
+journal/fantome.log
+journal/fantome-trades.jsonl
+journal/fantome-service.log
