@@ -106,3 +106,26 @@ if (fant?.live0) {
   console.log(`  Bot réel, coûts réels (0,6 %)        ${usd(reelCouts).padStart(14)}  ${p0(reelCouts, fant.live0.value)}`);
   console.log(`  Fantôme sans limite, coûts réels      ${usd(valF - capF).padStart(14)}  ${p0(valF - capF, capF)}   ${fant.nSwaps} échanges, ${fant.costsPaid.toFixed(2)} USDC de coûts`);
 }
+
+// ---------- fantôme sans limite de positions contre témoin limité à 2 (même départ, mêmes prix, mêmes frais) ----------
+if (fant?.comparison && fant?.control) {
+  const c = fant.comparison;
+  const mints = [...new Set([...Object.keys(fant.positions), ...Object.keys(fant.control.positions)])];
+  let prix = {};
+  if (mints.length) {
+    const r = await api(`/v1/market/prices?mints=${mints.join(",")}`);
+    for (const [m, p] of Object.entries(r.prices ?? {})) if (p.status === "priced") prix[m] = p.priceUsd;
+  }
+  const valeurDe = (b) => b.usdc + Object.entries(b.positions).reduce((s, [m, p]) => s + p.qty * (prix[m] ?? p.entry), 0);
+  const ligne = (nom, b, stats, n) => {
+    const v = valeurDe(b);
+    const g = v - c.initial;
+    console.log(`  ${nom.padEnd(30)} ${usd(g).padStart(14)}  ${g >= 0 ? "+" : ""}${((g / c.initial) * 100).toFixed(2)} %   baisse max ${(-(stats?.maxDrawdown ?? 0) * 100).toFixed(2)} %   ${n} positions ouvertes, ${b.nSwaps} échanges au total`);
+  };
+  const h = (Date.now() - Date.parse(c.start)) / 3.6e6;
+  console.log("");
+  console.log(`Nombre de positions, depuis le ${c.start.slice(5, 16).replace("T", " ")} UTC (${h.toFixed(1)} h), départ commun ${c.initial.toFixed(2)} USDC, coûts réels`);
+  ligne("Fantôme sans limite", fant, c.phantom, Object.keys(fant.positions).length);
+  ligne("Témoin limité à 2 positions", fant.control, c.control, Object.keys(fant.control.positions).length);
+  console.log(`  (baisse max relevée par le fantôme à chaque cycle complet, dernier relevé ${(c.asOf ?? "?").slice(11, 16)} UTC)`);
+}
