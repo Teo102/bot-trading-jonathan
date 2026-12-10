@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Bot fantôme : les mêmes signaux et les mêmes règles que bot.mjs, sur un portefeuille papier.
 // Il ne passe aucun ordre, ne lit aucune clé et ne touche pas au portefeuille réel.
-// Deux différences voulues avec le bot réel :
+// Différences voulues avec le bot réel :
 //   - aucune limite d'échanges par jour (le bot réel s'arrête à 10, ventes comprises, engagement AudaceFI) ;
+//   - aucune limite de positions (depuis le 10/12) : il prend tous les signaux qui passent le filtre, tant qu'il reste de l'USDC ;
 //   - coûts réels estimés à chaque échange (0,6 % par défaut au lieu des 0,1 % d'AudaceFI).
 // But : savoir si la limite de 10 échanges coûte des gains une fois les vrais frais payés.
 //
@@ -17,7 +18,7 @@ const num = (k, d) => Number(process.env[k] ?? d);
 // Mêmes réglages que le bot réel depuis le redémarrage du 09/12 vers 12:47 UTC.
 const CONFIG = {
   cycleSec: num("BOT_CYCLE_SEC", 300),
-  maxPositions: num("BOT_MAX_POSITIONS", 2),
+  maxPositions: num("FANTOME_MAX_POSITIONS", 99), // pas de limite : il prend tous les bons signaux tant qu'il reste de l'USDC (15 % chacun)
   positionPct: num("BOT_POSITION_PCT", 0.15),
   stopLoss: num("BOT_STOP_LOSS", 0.05),
   trailStart: num("BOT_TRAIL_START", 0.06),

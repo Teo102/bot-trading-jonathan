@@ -36,4 +36,4 @@ Affiche le résultat AudaceFI et, à côté, trois estimations de ce que la mêm
 
 ## Bot fantôme
 
-`fantome.mjs` rejoue en papier les mêmes signaux et les mêmes règles que le bot réel, sans limite d'échanges par jour et avec 0,6 % de coûts par échange (réglable par `FANTOME_COST`). Il ne passe aucun ordre et ne lit pas la clé du portefeuille. Sur le serveur il tourne dans le service `audacefi-fantome` ; son journal est dans `journal/fantome.log` et `journal/fantome-trades.jsonl`. `bilan.mjs` affiche à la fin la comparaison avec le bot réel sur la même période.
+`fantome.mjs` rejoue en papier les mêmes signaux et les mêmes règles que le bot réel, sans limite d'échanges par jour ni de positions (15 % chacune tant qu'il reste de l'USDC) et avec 0,6 % de coûts par échange (réglable par `FANTOME_COST`). Il ne passe aucun ordre et ne lit pas la clé du portefeuille. Sur le serveur il tourne dans le service `audacefi-fantome` ; son journal est dans `journal/fantome.log` et `journal/fantome-trades.jsonl`. `bilan.mjs` affiche à la fin la comparaison avec le bot réel sur la même période.
