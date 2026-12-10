@@ -37,3 +37,9 @@ Affiche le résultat AudaceFI et, à côté, trois estimations de ce que la mêm
 ## Bot fantôme
 
 `fantome.mjs` rejoue en papier les mêmes signaux et les mêmes règles que le bot réel, sans limite d'échanges par jour ni de positions (15 % chacune tant qu'il reste de l'USDC) et avec 0,6 % de coûts par échange (réglable par `FANTOME_COST`). Il ne passe aucun ordre et ne lit pas la clé du portefeuille. Sur le serveur il tourne dans le service `audacefi-fantome` ; son journal est dans `journal/fantome.log` et `journal/fantome-trades.jsonl`. `bilan.mjs` affiche à la fin la comparaison avec le bot réel sur la même période.
+
+### Comparaison du nombre de positions
+
+Depuis le 10 décembre, le service Phantom gère aussi un témoin papier limité à deux positions. La comparaison commence lors d’un cycle entièrement valorisé avec deux positions ou moins. Le témoin copie alors les liquidités, positions, plus hauts, délais de réentrée et état journalier de Phantom. Les deux utilisent les mêmes cotations et les mêmes signaux. Le gain net part de la valeur commune à cette date, positions ouvertes comprises. La baisse maximale est calculée depuis le plus haut constaté, avant et après les échanges de chaque cycle entièrement valorisé pour les deux portefeuilles.
+
+Le fichier `journal/fantome-state.json` conserve le témoin et les statistiques dans `control` et `comparison`. Les décisions et opérations du témoin sont enregistrées dans `journal/temoin.log` et `journal/temoin-trades.jsonl`. Phantom protège sa mise après une hausse de 4 % avec un seuil calculé par `1 / (1 - coût par échange)² - 1`. Une sortie peut s’exécuter sous ce seuil entre deux observations.

@@ -213,25 +213,28 @@ async function cycle(st) {
   // Prix des positions : ceux d'AudaceFI (Jupiter), qui servent aux exécutions et au classement.
   // GeckoTerminal ne sert plus qu'à repérer les hausses. Repli sur GeckoTerminal si AudaceFI n'a pas de prix.
   const ap = await audacePrices(held);
-  const px = (m) => ap[m] ?? md[m]?.priceUsd;
+  const px = (m) => [ap[m], md[m]?.priceUsd].map(Number).find(p => Number.isFinite(p) && p > 0);
   const sym = (m) => md[m]?.symbol ?? st.positions[m]?.symbol ?? m.slice(0, 6);
   rebaseEntries(st, held, ap);
 
   const usdcAmount = bal[usdc]?.amount ?? 0;
-  const positionsValue = held.reduce((s, m) => s + (px(m) ? bal[m].amount * px(m) : 0), 0);
+  const missing = held.filter(m => !px(m));
+  const complete = missing.length === 0;
+  if (!complete) log(`valorisation incomplète : ${missing.map(sym).join(", ")} ; contrôle de perte journalière différé`);
+  const positionsValue = complete ? held.reduce((s, m) => s + bal[m].amount * px(m), 0) : NaN;
   const value = usdcAmount + positionsValue;
   const exposurePct = value > 0 ? (positionsValue / value) * 100 : 0;
-  if (season) { st.exposure.sum += exposurePct; st.exposure.n += 1; }
+  if (season && complete) { st.exposure.sum += exposurePct; st.exposure.n += 1; }
   const avgExposure = st.exposure.n ? st.exposure.sum / st.exposure.n : 0;
 
   const day = new Date().toISOString().slice(0, 10);
-  if (st.day !== day) { st.day = day; st.dayStartValue = value; }
+  if (complete && st.day !== day) { st.day = day; st.dayStartValue = value; }
   const dayPnlPct = st.dayStartValue ? (value / st.dayStartValue - 1) * 100 : 0;
   const maxDailyLoss = reg.commitments?.maxDailyLossPct ?? 2;
   const nTrades = tradesToday();
   const maxTrades = reg.commitments?.maxTradesPerDay ?? 10;
 
-  log(`valeur ${value.toFixed(2)} USDC (USDC ${usdcAmount.toFixed(2)}, positions ${positionsValue.toFixed(2)}) | jour ${dayPnlPct.toFixed(2)} % | exposition ${exposurePct.toFixed(1)} % (moy. ${avgExposure.toFixed(1)} %) | trades ${nTrades}/${maxTrades} | fin dans ${hoursLeft.toFixed(1)} h | univers ${universe.length}`);
+  if (complete) log(`valeur ${value.toFixed(2)} USDC (USDC ${usdcAmount.toFixed(2)}, positions ${positionsValue.toFixed(2)}) | jour ${dayPnlPct.toFixed(2)} % | exposition ${exposurePct.toFixed(1)} % (moy. ${avgExposure.toFixed(1)} %) | trades ${nTrades}/${maxTrades} | fin dans ${hoursLeft.toFixed(1)} h | univers ${universe.length}`);
 
   const sellAll = async (mint, reason) => {
     const label = sym(mint);
@@ -250,7 +253,7 @@ async function cycle(st) {
   }
 
   // 2. Perte journalière : tout en USDC et arrêt jusqu'à minuit UTC.
-  if (st.haltedDay !== day && dayPnlPct <= -maxDailyLoss) {
+  if (complete && st.haltedDay !== day && dayPnlPct <= -maxDailyLoss) {
     st.haltedDay = day;
     log(`ARRÊT DU JOUR : perte de ${dayPnlPct.toFixed(2)} % (limite ${maxDailyLoss} %)`);
   }
@@ -277,6 +280,7 @@ async function cycle(st) {
   }
 
   // 4. Entrées.
+  if (!complete) return;
   const open = Object.keys(st.positions).filter((m) => held.includes(m)).length;
   const slots = CONFIG.maxPositions - open;
   const tradeBudgetOk = (k) => nTrades + open + 2 * k <= maxTrades; // on garde de quoi sortir de chaque position

@@ -9,7 +9,7 @@
 //
 //   node audacefi/fantome.mjs           en boucle (service audacefi-fantome sur le serveur)
 //   node audacefi/fantome.mjs --once    un seul cycle
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ROOT, getState, getAllowlist, getBench } from "./lib/client.mjs";
 import { makeMarket } from "./lib/market.mjs";
@@ -24,7 +24,7 @@ const CONFIG = {
   trailStart: num("BOT_TRAIL_START", 0.06),
   trail: num("BOT_TRAIL", 0.04),
   breakevenAt: num("BOT_BREAKEVEN_AT", 0.04),
-  breakevenLock: num("BOT_BREAKEVEN_LOCK", 0.003),
+
   timeStopHours: num("BOT_TIME_STOP_H", 12),
   timeStopMinGain: num("BOT_TIME_STOP_MIN_GAIN", 0.02),
   minLiquidityUsd: num("BOT_MIN_LIQ", 1000000),
@@ -40,6 +40,8 @@ const CONFIG = {
   startUsdc: num("FANTOME_CAPITAL", 10000),
   startDelaySec: num("FANTOME_DELAY_SEC", 150), // décalé du bot réel pour ne pas doubler les requêtes en même temps
 };
+if (!(CONFIG.costPerSwap >= 0 && CONFIG.costPerSwap < 1)) throw new Error("FANTOME_COST invalide");
+CONFIG.breakevenLock = 1 / (1 - CONFIG.costPerSwap) ** 2 - 1;
 const SOL_MAINNET = "So11111111111111111111111111111111111111112";
 const ONCE = process.argv.includes("--once");
 
@@ -72,19 +74,23 @@ function liveValueNow() {
 
 function loadState() {
   try { return JSON.parse(readFileSync(STATE_FILE, "utf8")); }
-  catch {
+  catch (error) {
+    if (error.code !== "ENOENT") throw error;
     return {
       startedAt: new Date().toISOString(), live0: liveValueNow(), usdc: CONFIG.startUsdc,
       positions: {}, cooldowns: {}, day: null, dayStartValue: null, haltedDay: null, nSwaps: 0, costsPaid: 0,
     };
   }
 }
-const saveState = (s) => writeFileSync(STATE_FILE, JSON.stringify(s, null, 2));
+function saveState(st) {
+  writeFileSync(STATE_FILE + ".tmp", JSON.stringify(st, null, 2));
+  renameSync(STATE_FILE + ".tmp", STATE_FILE);
+}
 
-function record(st, t) {
+function record(st, t, tradesFile) {
   st.nSwaps += 1;
   st.costsPaid += t.cost;
-  appendFileSync(TRADES_FILE, JSON.stringify({ ts: new Date().toISOString(), ...t }) + "\n");
+  appendFileSync(tradesFile, JSON.stringify({ ts: new Date().toISOString(), ...t }) + "\n");
 }
 
 async function cycle(st) {
@@ -98,20 +104,61 @@ async function cycle(st) {
   const benchMints = new Set(config.mints.map((m) => m.mintMainnet));
   const universe = allowlist.tokens.filter((t) => t.eligible).map((t) => t.mint)
     .filter((m) => benchMints.has(m) && m !== usdcMint && m !== SOL_MAINNET);
-  const held = Object.keys(st.positions);
-  const md = await marketData([...new Set([...universe, ...held])]);
-  const ap = await audacePrices(held);
-  const px = (m) => ap[m] ?? md[m]?.priceUsd;
+  // Un seul instantané de signaux et de cotations pour les deux portefeuilles.
+  const heldMints = [...new Set([...Object.keys(st.positions), ...Object.keys(st.control?.positions ?? {})])];
+  const md = await marketData([...new Set([...universe, ...heldMints])]);
+  const candidates = universe.filter(m => md[m]).map(m => ({ mint: m, ...md[m] }))
+    .filter(c => c.liquidityUsd >= CONFIG.minLiquidityUsd && c.volumeH1 >= CONFIG.minVolumeH1Usd
+      && c.h1 >= CONFIG.minChangeH1 && c.h6 >= CONFIG.minChangeH6 && c.m5 >= CONFIG.minChangeM5)
+    .sort((a, b) => b.h1 - a.h1);
+  const ap = await audacePrices([...new Set([...heldMints, ...candidates.map(c => c.mint)])]);
+  const px = (m) => [ap[m], md[m]?.priceUsd].map(Number).find(p => Number.isFinite(p) && p > 0);
+  const valueOf = book => {
+    let value = book.usdc;
+    for (const [mint, pos] of Object.entries(book.positions)) {
+      if (!px(mint)) return null;
+      value += pos.qty * px(mint);
+    }
+    return value;
+  };
+  if (!st.control && Object.keys(st.positions).length <= 2 && valueOf(st) !== null) {
+    st.control = structuredClone(st);
+    st.comparison = { start: new Date(now).toISOString(), initial: valueOf(st) };
+    for (const id of ["phantom", "control"]) {
+      st.comparison[id] = { value: valueOf(st), peak: valueOf(st), maxDrawdown: 0 };
+    }
+  }
+  const snapshot = { now, hoursLeft, candidates, px, valueOf };
+  const measure = () => {
+    if (!st.control || [st, st.control].some(book => valueOf(book) === null)) return;
+    for (const [id, book] of [["phantom", st], ["control", st.control]]) {
+      const stats = st.comparison[id];
+      stats.value = valueOf(book);
+      stats.peak = Math.max(stats.peak, stats.value);
+      stats.maxDrawdown = Math.max(stats.maxDrawdown, 1 - stats.value / stats.peak);
+    }
+    st.comparison.asOf = new Date(now).toISOString();
+  };
+  measure();
+  processBook(st, snapshot, CONFIG.maxPositions, log, TRADES_FILE);
+  if (st.control) {
+    processBook(st.control, snapshot, 2, message => appendFileSync(join(J, "temoin.log"),
+      new Date(now).toISOString() + " " + message + "\n"), join(J, "temoin-trades.jsonl"));
+    measure();
+  }
+}
 
-  const positionsValue = held.reduce((s, m) => s + (px(m) ? st.positions[m].qty * px(m) : 0), 0);
-  const value = st.usdc + positionsValue;
-  const day = new Date().toISOString().slice(0, 10);
-  if (st.day !== day) { st.day = day; st.dayStartValue = value; st.swapsDay = 0; }
+function processBook(st, { now, hoursLeft, candidates, px, valueOf }, limit, log, tradesFile) {
+  const held = Object.keys(st.positions);
+  const value = valueOf(st);
+  if (value === null) log("valorisation incomplète : " + held.filter(m => !px(m)).map(m => st.positions[m].symbol).join(", "));
+  const day = new Date(now).toISOString().slice(0, 10);
+  if (value !== null && st.day !== day) { st.day = day; st.dayStartValue = value; st.swapsDay = 0; }
   const dayPnlPct = (value / st.dayStartValue - 1) * 100;
   const perf = (value / CONFIG.startUsdc - 1) * 100;
   const live = liveValueNow();
   const livePerf = live && st.live0 ? (live.value / st.live0.value - 1) * 100 : null;
-  log(`valeur ${value.toFixed(2)} USDC (${perf >= 0 ? "+" : ""}${perf.toFixed(2)} % depuis le départ, bot réel ${livePerf === null ? "?" : (livePerf >= 0 ? "+" : "") + livePerf.toFixed(2) + " %"} sur la même période) | jour ${dayPnlPct.toFixed(2)} % | échanges aujourd'hui ${st.swapsDay ?? 0}, total ${st.nSwaps} | coûts payés ${st.costsPaid.toFixed(2)} USDC | fin dans ${hoursLeft.toFixed(1)} h`);
+  if (value !== null) log(`valeur ${value.toFixed(2)} USDC (${perf >= 0 ? "+" : ""}${perf.toFixed(2)} % depuis le départ, bot réel ${livePerf === null ? "?" : (livePerf >= 0 ? "+" : "") + livePerf.toFixed(2) + " %"} sur la même période) | jour ${dayPnlPct.toFixed(2)} % | échanges aujourd'hui ${st.swapsDay ?? 0}, total ${st.nSwaps} | coûts payés ${st.costsPaid.toFixed(2)} USDC | fin dans ${hoursLeft.toFixed(1)} h`);
 
   const sell = (m, reason) => {
     const pos = st.positions[m];
@@ -122,7 +169,7 @@ async function cycle(st) {
     st.usdc += gross - cost;
     const pnl = gross - cost - pos.costBasis;
     log(`SORTIE ${pos.symbol} : ${reason} | reçu ${(gross - cost).toFixed(2)} USDC, résultat du trade ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} USDC`);
-    record(st, { side: "sell", token: pos.symbol, mint: m, priceUsd: p, usdc: gross - cost, cost, pnl, reason });
+    record(st, { side: "sell", token: pos.symbol, mint: m, priceUsd: p, usdc: gross - cost, cost, pnl, reason }, tradesFile);
     st.swapsDay = (st.swapsDay ?? 0) + 1;
     delete st.positions[m];
     st.cooldowns[m] = now;
@@ -132,7 +179,7 @@ async function cycle(st) {
     for (const m of held) sell(m, `fin de saison dans ${hoursLeft.toFixed(1)} h`);
     return;
   }
-  if (st.haltedDay !== day && dayPnlPct <= -CONFIG.maxDailyLossPct) { st.haltedDay = day; log(`ARRÊT DU JOUR : ${dayPnlPct.toFixed(2)} %`); }
+  if (value !== null && st.haltedDay !== day && dayPnlPct <= -CONFIG.maxDailyLossPct) { st.haltedDay = day; log(`ARRÊT DU JOUR : ${dayPnlPct.toFixed(2)} %`); }
   if (st.haltedDay === day) { for (const m of held) sell(m, "arrêt journalier"); return; }
 
   for (const m of held) {
@@ -152,30 +199,23 @@ async function cycle(st) {
   }
 
   if (hoursLeft <= CONFIG.noEntryHoursBeforeEnd) { log("  plus d'entrée (fin de saison proche)"); return; }
-  const slots = CONFIG.maxPositions - Object.keys(st.positions).length;
+  if (value === null) return;
+  const slots = limit - Object.keys(st.positions).length;
   if (slots <= 0) return;
-  const candidates = universe
-    .filter((m) => !st.positions[m] && md[m])
-    .filter((m) => now - (st.cooldowns[m] ?? 0) > CONFIG.reentryCooldownMin * 60e3)
-    .map((m) => ({ mint: m, ...md[m] }))
-    .filter((c) => c.liquidityUsd >= CONFIG.minLiquidityUsd && c.volumeH1 >= CONFIG.minVolumeH1Usd
-      && c.h1 >= CONFIG.minChangeH1 && c.h6 >= CONFIG.minChangeH6 && c.m5 >= CONFIG.minChangeM5)
-    .sort((a, b) => b.h1 - a.h1)
-    .slice(0, slots);
-  if (!candidates.length) { log("  candidats : aucun"); return; }
-  // Entrée au prix AudaceFI du moment (celui auquel le bot réel est servi), repli sur le marché.
-  const entryPx = await audacePrices(candidates.map((c) => c.mint));
-  for (const c of candidates) {
+  const entries = candidates.filter(c => !st.positions[c.mint] && px(c.mint)
+    && now - (st.cooldowns[c.mint] ?? 0) > CONFIG.reentryCooldownMin * 60e3).slice(0, slots);
+  if (!entries.length) { log("  candidats : aucun"); return; }
+  for (const c of entries) {
     const size = Math.floor(Math.min(value * CONFIG.positionPct, st.usdc - 1)); // comme le bot réel : valeur du début de cycle
     if (size < 10) { log("  pas assez d'USDC pour entrer"); break; }
-    const p = entryPx[c.mint] ?? c.priceUsd;
+    const p = px(c.mint);
     const cost = size * CONFIG.costPerSwap;
     const qty = (size - cost) / p;
     st.usdc -= size;
     st.positions[c.mint] = { symbol: c.symbol, qty, entry: p, peak: p, openedAt: now, costBasis: size };
     st.swapsDay = (st.swapsDay ?? 0) + 1;
     log(`ENTRÉE ${c.symbol} pour ${size} USDC au prix ${p} (1 h ${c.h1} %, 6 h ${c.h6} %, 5 min ${c.m5} %, liquidité ${Math.round(c.liquidityUsd)} $)`);
-    record(st, { side: "buy", token: c.symbol, mint: c.mint, priceUsd: p, usdc: size, cost });
+    record(st, { side: "buy", token: c.symbol, mint: c.mint, priceUsd: p, usdc: size, cost }, tradesFile);
   }
 }
 
