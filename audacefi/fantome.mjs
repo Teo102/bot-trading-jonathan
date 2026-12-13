@@ -19,6 +19,8 @@ const num = (k, d) => Number(process.env[k] ?? d);
 const CONFIG = {
   cycleSec: num("BOT_CYCLE_SEC", 300),
   maxPositions: num("FANTOME_MAX_POSITIONS", 99), // pas de limite : il prend tous les bons signaux tant qu'il reste de l'USDC (15 % chacun)
+  takeProfitSchedule: [{ hours: 6, gain: 0.08 }, { hours: 1, gain: 0.10 }, { hours: 0, gain: 0.12 }],
+  takeProfitFraction: 0.50,
   positionPct: num("BOT_POSITION_PCT", 0.15),
   stopLoss: num("BOT_STOP_LOSS", 0.05),
   trailStart: num("BOT_TRAIL_START", 0.06),
@@ -160,19 +162,27 @@ function processBook(st, { now, hoursLeft, candidates, px, valueOf }, limit, log
   const livePerf = live && st.live0 ? (live.value / st.live0.value - 1) * 100 : null;
   if (value !== null) log(`valeur ${value.toFixed(2)} USDC (${perf >= 0 ? "+" : ""}${perf.toFixed(2)} % depuis le départ, bot réel ${livePerf === null ? "?" : (livePerf >= 0 ? "+" : "") + livePerf.toFixed(2) + " %"} sur la même période) | jour ${dayPnlPct.toFixed(2)} % | échanges aujourd'hui ${st.swapsDay ?? 0}, total ${st.nSwaps} | coûts payés ${st.costsPaid.toFixed(2)} USDC | fin dans ${hoursLeft.toFixed(1)} h`);
 
-  const sell = (m, reason) => {
+  const sell = (m, reason, fraction = 1) => {
     const pos = st.positions[m];
     const p = px(m);
     if (!p) { log(`  pas de prix pour ${pos.symbol}, vente reportée`); return; }
-    const gross = pos.qty * p;
+    const qtySold = pos.qty * fraction;
+    const basisSold = pos.costBasis * fraction;
+    const gross = qtySold * p;
     const cost = gross * CONFIG.costPerSwap;
     st.usdc += gross - cost;
-    const pnl = gross - cost - pos.costBasis;
+    const pnl = gross - cost - basisSold;
     log(`SORTIE ${pos.symbol} : ${reason} | reçu ${(gross - cost).toFixed(2)} USDC, résultat du trade ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} USDC`);
-    record(st, { side: "sell", token: pos.symbol, mint: m, priceUsd: p, usdc: gross - cost, cost, pnl, reason }, tradesFile);
+    record(st, { side: "sell", token: pos.symbol, mint: m, priceUsd: p, usdc: gross - cost, cost, pnl, reason, qtySold, basisSold, fraction }, tradesFile);
     st.swapsDay = (st.swapsDay ?? 0) + 1;
-    delete st.positions[m];
-    st.cooldowns[m] = now;
+    if (fraction < 1) {
+      pos.qty -= qtySold;
+      pos.costBasis -= basisSold;
+      pos.takeProfitTaken = true;
+    } else {
+      delete st.positions[m];
+      st.cooldowns[m] = now;
+    }
   };
 
   if (hoursLeft <= CONFIG.flattenHoursBeforeEnd) {
@@ -191,10 +201,14 @@ function processBook(st, { now, hoursLeft, candidates, px, valueOf }, limit, log
     const best = pos.peak / pos.entry - 1;
     const fromPeak = p / pos.peak - 1;
     const hours = (now - pos.openedAt) / 3.6e6;
+    const target = CONFIG.takeProfitSchedule.find(tier => hours >= tier.hours)?.gain;
     if (gain <= -CONFIG.stopLoss) sell(m, `stop de perte (${(gain * 100).toFixed(1)} %)`);
     else if (best >= CONFIG.trailStart && fromPeak <= -CONFIG.trail) sell(m, `stop suiveur (${(fromPeak * 100).toFixed(1)} % depuis le plus haut, gain ${(gain * 100).toFixed(1)} %)`);
     else if (best >= CONFIG.breakevenAt && gain <= CONFIG.breakevenLock) sell(m, `stop au prix d'entrée (plus haut ${(best * 100).toFixed(1)} %, gain ${(gain * 100).toFixed(1)} %)`);
     else if (hours >= CONFIG.timeStopHours && gain < CONFIG.timeStopMinGain) sell(m, `sortie par le temps (${hours.toFixed(1)} h, gain ${(gain * 100).toFixed(1)} %)`);
+    else if (!pos.takeProfitTaken && p >= pos.entry * (1 + target)) {
+      sell(m, `prise de profit partielle (${CONFIG.takeProfitFraction * 100} % vendus, seuil +${Math.round(target * 100)} % après ${hours.toFixed(1)} h, gain du cours ${(gain * 100).toFixed(1)} %)`, CONFIG.takeProfitFraction);
+    }
     else log(`  garde ${pos.symbol} : ${(gain * 100).toFixed(1)} % depuis l'entrée, ${(fromPeak * 100).toFixed(1)} % depuis le plus haut`);
   }
 
