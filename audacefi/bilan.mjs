@@ -12,7 +12,7 @@ import { api } from "./lib/client.mjs";
 import { TOKEN_PROGRAM_ID } from "./lib/bench.mjs";
 import { conn, loadContext, JOURNAL } from "./lib/execute.mjs";
 
-const CAPITAL_DEPART = Number(process.env.BILAN_CAPITAL ?? 10000);
+let CAPITAL_DEPART = Number(process.env.BILAN_CAPITAL ?? 10000);
 const FRAIS_AUDACEFI = 0.001;
 const SCENARIOS = [["optimiste", 0.004], ["central", 0.006], ["pessimiste", 0.01]];
 
@@ -40,7 +40,18 @@ for (const m of held) {
 }
 
 // Échanges confirmés.
-const trades = readFileSync(JOURNAL, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((t) => t.status === "confirmed");
+// Période : la saison en cours (ou BILAN_DEPUIS=AAAA-MM-JJ), capital = première valeur relevée par le bot dans la période.
+const saison = ctx.state.season.active;
+const DEPUIS = process.env.BILAN_DEPUIS ?? saison?.startsAt ?? "";
+if (DEPUIS && !process.env.BILAN_CAPITAL) {
+  try {
+    const premiere = readFileSync(new URL("./journal/bot.log", import.meta.url), "utf8").split("\n")
+      .map((l) => l.match(/^(\S+) \[LIVE\] valeur ([\d.]+) USDC/)).find((m) => m && m[1] >= DEPUIS);
+    if (premiere) CAPITAL_DEPART = Number(premiere[2]);
+  } catch {}
+}
+if (DEPUIS) console.log(`Période depuis ${DEPUIS}, capital de départ ${CAPITAL_DEPART.toFixed(2)} USDC`);
+const trades = readFileSync(JOURNAL, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((t) => t.status === "confirmed" && t.ts >= DEPUIS);
 const notionnel = (t) => (t.side === "buy" ? t.amountIn : t.amountOut ?? t.amountIn * (t.priceUsd ?? 0));
 const volume = trades.reduce((s, t) => s + notionnel(t), 0);
 const fraisPayes = trades.reduce((s, t) => s + (t.feeUsdc ?? 0), 0);
@@ -104,10 +115,10 @@ if (fant?.live0) {
   console.log(`Fantôme depuis le ${fant.startedAt.slice(5, 16).replace("T", " ")} UTC (${h.toFixed(1)} h), même période pour les trois lignes`);
   console.log(`  Bot réel, résultat AudaceFI          ${usd(reelAfi).padStart(14)}  ${p0(reelAfi, fant.live0.value)}   ${depuis.length} échanges`);
   console.log(`  Bot réel, coûts réels (0,6 %)        ${usd(reelCouts).padStart(14)}  ${p0(reelCouts, fant.live0.value)}`);
-  console.log(`  Fantôme sans limite, coûts réels      ${usd(valF - capF).padStart(14)}  ${p0(valF - capF, capF)}   ${fant.nSwaps} échanges, ${fant.costsPaid.toFixed(2)} USDC de coûts`);
+  console.log(`  Fantôme 4 × 7,5 %, coûts réels        ${usd(valF - capF).padStart(14)}  ${p0(valF - capF, capF)}   ${fant.nSwaps} échanges, ${fant.costsPaid.toFixed(2)} USDC de coûts`);
 }
 
-// ---------- fantôme sans limite de positions contre témoin limité à 2 (même départ, mêmes prix, mêmes frais) ----------
+// ---------- fantôme (4 × 7,5 %) contre témoin (2 × 15 %, règles du bot réel), même départ, mêmes prix, mêmes frais ----------
 if (fant?.comparison && fant?.control) {
   const c = fant.comparison;
   const mints = [...new Set([...Object.keys(fant.positions), ...Object.keys(fant.control.positions)])];
@@ -124,8 +135,8 @@ if (fant?.comparison && fant?.control) {
   };
   const h = (Date.now() - Date.parse(c.start)) / 3.6e6;
   console.log("");
-  console.log(`Nombre de positions, depuis le ${c.start.slice(5, 16).replace("T", " ")} UTC (${h.toFixed(1)} h), départ commun ${c.initial.toFixed(2)} USDC, coûts réels`);
-  ligne("Fantôme sans limite", fant, c.phantom, Object.keys(fant.positions).length);
-  ligne("Témoin limité à 2 positions", fant.control, c.control, Object.keys(fant.control.positions).length);
+  console.log(`Fantôme contre témoin, depuis le ${c.start.slice(5, 16).replace("T", " ")} UTC (${h.toFixed(1)} h), départ commun ${c.initial.toFixed(2)} USDC, coûts réels`);
+  ligne("Fantôme 4 positions de 7,5 %", fant, c.phantom, Object.keys(fant.positions).length);
+  ligne("Témoin 2 positions de 15 %", fant.control, c.control, Object.keys(fant.control.positions).length);
   console.log(`  (baisse max relevée par le fantôme à chaque cycle complet, dernier relevé ${(c.asOf ?? "?").slice(11, 16)} UTC)`);
 }

@@ -11,7 +11,8 @@
 //              on prend les plus fortes hausses sur 1 h, 2 positions au plus, 15 % du portefeuille chacune.
 //   sortie   : stop à -5 % du prix d'entrée, stop suiveur à -4 % du plus haut dès +6 %,
 //              sortie par le temps si la position n'a pas pris +2 % après 12 h (ajoutée le 08/12/2026).
-//   journée  : arrêt et tout en USDC si le portefeuille perd 2 % depuis minuit UTC (engagement AudaceFI).
+//   journée  : arrêt et tout en USDC à -1,5 % depuis le plus haut du jour UTC (engagement AudaceFI de -2 %, mesuré ainsi),
+//              pas d'entrée le jour qui suit deux jours perdants (engagement de pause), rachat d'un jeton après 24 h (13/12/2026).
 //   saison   : plus d'entrée 14 h avant la fin, tout revendu 2 h avant la fin (la photo finale exige 100 % USDC).
 //   plancher : si l'exposition moyenne reste sous 3 % à J-1, une position SOL de 20 % jusqu'à la sortie finale.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -20,6 +21,7 @@ import { PublicKey } from "@solana/web3.js";
 import { ROOT, api } from "./lib/client.mjs";
 import { TOKEN_PROGRAM_ID, deriveAta, deriveBenchPdas } from "./lib/bench.mjs";
 import { conn, loadContext, executeSwap, tradesToday, SwapRefused, JOURNAL } from "./lib/execute.mjs";
+import { updateDay, drawdownFromDayHighPct, losingDayPause } from "./lib/discipline.mjs";
 
 const num = (k, d) => Number(process.env[k] ?? d);
 const CONFIG = {
@@ -38,7 +40,9 @@ const CONFIG = {
   minChangeH1: num("BOT_MIN_H1", 2),
   minChangeH6: num("BOT_MIN_H6", 0),
   minChangeM5: num("BOT_MIN_M5", -1),
-  reentryCooldownMin: num("BOT_COOLDOWN_MIN", 120),
+  reentryCooldownMin: num("BOT_COOLDOWN_MIN", 1440), // 24 h avant de racheter un jeton (13/12 : 5 rachats en saison 5, -196 USDC)
+  failedEntryPauseMin: num("BOT_FAILED_ENTRY_PAUSE_MIN", 120), // pause courte après un échec d'entrée
+  dailyHaltPct: num("BOT_DAILY_HALT_PCT", 1.5), // arrêt à -1,5 % du plus haut du jour, marge avant l'engagement de -2 %
   noEntryHoursBeforeEnd: num("BOT_NO_ENTRY_H", 14),
   flattenHoursBeforeEnd: num("BOT_FLATTEN_H", 2),
   exposureFloorPct: num("BOT_EXPOSURE_FLOOR", 3),
@@ -228,13 +232,16 @@ async function cycle(st) {
   const avgExposure = st.exposure.n ? st.exposure.sum / st.exposure.n : 0;
 
   const day = new Date().toISOString().slice(0, 10);
-  if (complete && st.day !== day) { st.day = day; st.dayStartValue = value; }
+  if (complete) updateDay(st, { value, day, seasonId: season?.id ?? null });
   const dayPnlPct = st.dayStartValue ? (value / st.dayStartValue - 1) * 100 : 0;
+  const ddDayPct = complete ? drawdownFromDayHighPct(st, value) : NaN;
   const maxDailyLoss = reg.commitments?.maxDailyLossPct ?? 2;
+  const haltAt = Math.min(CONFIG.dailyHaltPct, maxDailyLoss);
+  const pauseDay = season ? losingDayPause(st, day, season.id, reg.commitments?.cooldownAfterLosingDays ?? 2) : false;
   const nTrades = tradesToday();
   const maxTrades = reg.commitments?.maxTradesPerDay ?? 10;
 
-  if (complete) log(`valeur ${value.toFixed(2)} USDC (USDC ${usdcAmount.toFixed(2)}, positions ${positionsValue.toFixed(2)}) | jour ${dayPnlPct.toFixed(2)} % | exposition ${exposurePct.toFixed(1)} % (moy. ${avgExposure.toFixed(1)} %) | trades ${nTrades}/${maxTrades} | fin dans ${hoursLeft.toFixed(1)} h | univers ${universe.length}`);
+  if (complete) log(`valeur ${value.toFixed(2)} USDC (USDC ${usdcAmount.toFixed(2)}, positions ${positionsValue.toFixed(2)}) | jour ${dayPnlPct.toFixed(2)} % (depuis le plus haut ${ddDayPct.toFixed(2)} %) | exposition ${exposurePct.toFixed(1)} % (moy. ${avgExposure.toFixed(1)} %) | trades ${nTrades}/${maxTrades} | fin dans ${hoursLeft.toFixed(1)} h | univers ${universe.length}`);
 
   const sellAll = async (mint, reason) => {
     const label = sym(mint);
@@ -252,10 +259,10 @@ async function cycle(st) {
     return;
   }
 
-  // 2. Perte journalière : tout en USDC et arrêt jusqu'à minuit UTC.
-  if (complete && st.haltedDay !== day && dayPnlPct <= -maxDailyLoss) {
+  // 2. Perte journalière, mesurée depuis le plus haut du jour comme AudaceFI : tout en USDC et arrêt jusqu'à minuit UTC.
+  if (complete && st.haltedDay !== day && ddDayPct <= -haltAt) {
     st.haltedDay = day;
-    log(`ARRÊT DU JOUR : perte de ${dayPnlPct.toFixed(2)} % (limite ${maxDailyLoss} %)`);
+    log(`ARRÊT DU JOUR : ${ddDayPct.toFixed(2)} % depuis le plus haut du jour (seuil ${haltAt} %, engagement ${maxDailyLoss} %)`);
   }
   if (st.haltedDay === day) {
     for (const m of held) await sellAll(m, "arrêt journalier");
@@ -281,6 +288,7 @@ async function cycle(st) {
 
   // 4. Entrées.
   if (!complete) return;
+  if (pauseDay) { log("  pause du jour : deux jours perdants de suite (engagement AudaceFI), aucune entrée"); return; }
   const open = Object.keys(st.positions).filter((m) => held.includes(m)).length;
   const slots = CONFIG.maxPositions - open;
   const tradeBudgetOk = (k) => nTrades + open + 2 * k <= maxTrades; // on garde de quoi sortir de chaque position
@@ -327,7 +335,7 @@ async function cycle(st) {
     if (size < 10) { log("  pas assez d'USDC pour entrer"); break; }
     if (!(await vaultCanPay(c.mint, size, c.priceUsd))) {
       log(`  ${c.symbol} écarté : le coffre AudaceFI ne peut pas livrer ce jeton (pause de 6 h)`);
-      st.cooldowns[c.mint] = now + 4 * 3600e3; // 2 h de pause normale + 4 h = 6 h
+      st.cooldowns[c.mint] = now - (CONFIG.reentryCooldownMin - 360) * 60e3; // pause de 6 h
       continue;
     }
     log(`ENTRÉE ${c.symbol} pour ${size} USDC (1 h ${c.h1} %, 6 h ${c.h6} %, 5 min ${c.m5} %, liquidité ${Math.round(c.liquidityUsd)} $)`);
@@ -337,8 +345,8 @@ async function cycle(st) {
       if (LIVE) st.positions[c.mint] = { entry: r.priceUsd, peak: r.priceUsd, openedAt: now, symbol: c.symbol, entrySource: "audacefi" };
       k++;
     } catch (e) {
-      log(`  échec de l'entrée ${c.symbol} : ${e.message.split("\n")[0].slice(0, 200)} (pause de 2 h sur ce jeton)`);
-      st.cooldowns[c.mint] = now; // pas de nouvel essai à chaque cycle
+      log(`  échec de l'entrée ${c.symbol} : ${e.message.split("\n")[0].slice(0, 200)} (pause de ${CONFIG.failedEntryPauseMin / 60} h sur ce jeton)`);
+      st.cooldowns[c.mint] = now - (CONFIG.reentryCooldownMin - CONFIG.failedEntryPauseMin) * 60e3; // pause courte, pas de nouvel essai à chaque cycle
     }
   }
 }

@@ -3,9 +3,11 @@
 // Il ne passe aucun ordre, ne lit aucune clé et ne touche pas au portefeuille réel.
 // Différences voulues avec le bot réel :
 //   - aucune limite d'échanges par jour (le bot réel s'arrête à 10, ventes comprises, engagement AudaceFI) ;
-//   - aucune limite de positions (depuis le 10/12) : il prend tous les signaux qui passent le filtre, tant qu'il reste de l'USDC ;
-//   - coûts réels estimés à chaque échange (0,6 % par défaut au lieu des 0,1 % d'AudaceFI).
-// But : savoir si la limite de 10 échanges coûte des gains une fois les vrais frais payés.
+//   - coûts réels estimés à chaque échange (0,6 % par défaut au lieu des 0,1 % d'AudaceFI) ;
+//   - prise de profit partielle (50 % à +12/+10/+8 % selon la durée), ajoutée le 10/12, sur les deux portefeuilles papier.
+// Deux portefeuilles papier, mêmes signaux, mêmes prix, mêmes cycles :
+//   - le témoin suit les règles du bot réel (2 positions de 15 %), il mesure le bot réel aux coûts réels ;
+//   - le fantôme prend jusqu'à 4 positions de 7,5 % (même exposition totale), il mesure l'effet de la diversification.
 //
 //   node audacefi/fantome.mjs           en boucle (service audacefi-fantome sur le serveur)
 //   node audacefi/fantome.mjs --once    un seul cycle
@@ -13,12 +15,18 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } fr
 import { join } from "node:path";
 import { ROOT, getState, getAllowlist, getBench } from "./lib/client.mjs";
 import { makeMarket } from "./lib/market.mjs";
+import { updateDay, drawdownFromDayHighPct, losingDayPause } from "./lib/discipline.mjs";
 
 const num = (k, d) => Number(process.env[k] ?? d);
-// Mêmes réglages que le bot réel depuis le redémarrage du 09/12 vers 12:47 UTC.
+// Mêmes réglages que le bot réel (règles du 13/12 pour la saison 6), sauf la taille et le nombre de positions du fantôme.
 const CONFIG = {
   cycleSec: num("BOT_CYCLE_SEC", 300),
-  maxPositions: num("FANTOME_MAX_POSITIONS", 99), // pas de limite : il prend tous les bons signaux tant qu'il reste de l'USDC (15 % chacun)
+  // Saison 6 : le fantôme teste la diversification à exposition égale (4 positions de 7,5 %) contre le témoin,
+  // qui suit les règles du bot réel (2 positions de 15 %). En saison 5, 99 positions de 15 % avaient fini à -5,5 %,
+  // surtout par des arrêts journaliers déclenchés par l'exposition plus forte.
+  maxPositions: num("FANTOME_MAX_POSITIONS", 4),
+  fantomePositionPct: num("FANTOME_POSITION_PCT", 0.075),
+  controlMaxPositions: 2,
   takeProfitSchedule: [{ hours: 6, gain: 0.08 }, { hours: 1, gain: 0.10 }, { hours: 0, gain: 0.12 }],
   takeProfitFraction: 0.50,
   positionPct: num("BOT_POSITION_PCT", 0.15),
@@ -34,10 +42,11 @@ const CONFIG = {
   minChangeH1: num("BOT_MIN_H1", 2),
   minChangeH6: num("BOT_MIN_H6", 0),
   minChangeM5: num("BOT_MIN_M5", -1),
-  reentryCooldownMin: num("BOT_COOLDOWN_MIN", 120),
+  reentryCooldownMin: num("BOT_COOLDOWN_MIN", 1440),
   noEntryHoursBeforeEnd: num("BOT_NO_ENTRY_H", 14),
   flattenHoursBeforeEnd: num("BOT_FLATTEN_H", 2),
-  maxDailyLossPct: num("BOT_MAX_DAILY_LOSS", 2),
+  dailyHaltPct: num("BOT_DAILY_HALT_PCT", 1.5), // depuis le plus haut du jour, comme le bot réel
+  losingDaysPause: 2,
   costPerSwap: num("FANTOME_COST", 0.006), // frais de pool + impact + MEV, frais AudaceFI compris
   startUsdc: num("FANTOME_CAPITAL", 10000),
   startDelaySec: num("FANTOME_DELAY_SEC", 150), // décalé du bot réel pour ne pas doubler les requêtes en même temps
@@ -126,11 +135,14 @@ async function cycle(st) {
   if (!st.control && Object.keys(st.positions).length <= 2 && valueOf(st) !== null) {
     st.control = structuredClone(st);
     st.comparison = { start: new Date(now).toISOString(), initial: valueOf(st) };
+    st.startedAt = st.comparison.start;
+    st.live0 = null; // repris au premier relevé du bot réel après ce départ
     for (const id of ["phantom", "control"]) {
       st.comparison[id] = { value: valueOf(st), peak: valueOf(st), maxDrawdown: 0 };
     }
   }
-  const snapshot = { now, hoursLeft, candidates, px, valueOf };
+  if (st.comparison && !st.live0) { const l = liveValueNow(); if (l && l.at >= st.comparison.start) st.live0 = l; }
+  const snapshot = { now, hoursLeft, candidates, px, valueOf, seasonId: season.id };
   const measure = () => {
     if (!st.control || [st, st.control].some(book => valueOf(book) === null)) return;
     for (const [id, book] of [["phantom", st], ["control", st.control]]) {
@@ -142,25 +154,27 @@ async function cycle(st) {
     st.comparison.asOf = new Date(now).toISOString();
   };
   measure();
-  processBook(st, snapshot, CONFIG.maxPositions, log, TRADES_FILE);
+  processBook(st, snapshot, CONFIG.maxPositions, CONFIG.fantomePositionPct, log, TRADES_FILE);
   if (st.control) {
-    processBook(st.control, snapshot, 2, message => appendFileSync(join(J, "temoin.log"),
+    processBook(st.control, snapshot, CONFIG.controlMaxPositions, CONFIG.positionPct, message => appendFileSync(join(J, "temoin.log"),
       new Date(now).toISOString() + " " + message + "\n"), join(J, "temoin-trades.jsonl"));
     measure();
   }
 }
 
-function processBook(st, { now, hoursLeft, candidates, px, valueOf }, limit, log, tradesFile) {
+function processBook(st, { now, hoursLeft, candidates, px, valueOf, seasonId }, limit, positionPct, log, tradesFile) {
   const held = Object.keys(st.positions);
   const value = valueOf(st);
   if (value === null) log("valorisation incomplète : " + held.filter(m => !px(m)).map(m => st.positions[m].symbol).join(", "));
   const day = new Date(now).toISOString().slice(0, 10);
-  if (value !== null && st.day !== day) { st.day = day; st.dayStartValue = value; st.swapsDay = 0; }
+  if (value !== null && st.day !== day) st.swapsDay = 0;
+  if (value !== null) updateDay(st, { value, day, seasonId });
   const dayPnlPct = (value / st.dayStartValue - 1) * 100;
+  const ddDayPct = value !== null ? drawdownFromDayHighPct(st, value) : NaN;
   const perf = (value / CONFIG.startUsdc - 1) * 100;
   const live = liveValueNow();
   const livePerf = live && st.live0 ? (live.value / st.live0.value - 1) * 100 : null;
-  if (value !== null) log(`valeur ${value.toFixed(2)} USDC (${perf >= 0 ? "+" : ""}${perf.toFixed(2)} % depuis le départ, bot réel ${livePerf === null ? "?" : (livePerf >= 0 ? "+" : "") + livePerf.toFixed(2) + " %"} sur la même période) | jour ${dayPnlPct.toFixed(2)} % | échanges aujourd'hui ${st.swapsDay ?? 0}, total ${st.nSwaps} | coûts payés ${st.costsPaid.toFixed(2)} USDC | fin dans ${hoursLeft.toFixed(1)} h`);
+  if (value !== null) log(`valeur ${value.toFixed(2)} USDC (${perf >= 0 ? "+" : ""}${perf.toFixed(2)} % depuis le départ, bot réel ${livePerf === null ? "?" : (livePerf >= 0 ? "+" : "") + livePerf.toFixed(2) + " %"} sur la même période) | jour ${dayPnlPct.toFixed(2)} % (depuis le plus haut ${ddDayPct.toFixed(2)} %) | échanges aujourd'hui ${st.swapsDay ?? 0}, total ${st.nSwaps} | coûts payés ${st.costsPaid.toFixed(2)} USDC | fin dans ${hoursLeft.toFixed(1)} h`);
 
   const sell = (m, reason, fraction = 1) => {
     const pos = st.positions[m];
@@ -189,7 +203,7 @@ function processBook(st, { now, hoursLeft, candidates, px, valueOf }, limit, log
     for (const m of held) sell(m, `fin de saison dans ${hoursLeft.toFixed(1)} h`);
     return;
   }
-  if (value !== null && st.haltedDay !== day && dayPnlPct <= -CONFIG.maxDailyLossPct) { st.haltedDay = day; log(`ARRÊT DU JOUR : ${dayPnlPct.toFixed(2)} %`); }
+  if (value !== null && st.haltedDay !== day && ddDayPct <= -CONFIG.dailyHaltPct) { st.haltedDay = day; log(`ARRÊT DU JOUR : ${ddDayPct.toFixed(2)} % depuis le plus haut du jour`); }
   if (st.haltedDay === day) { for (const m of held) sell(m, "arrêt journalier"); return; }
 
   for (const m of held) {
@@ -214,13 +228,14 @@ function processBook(st, { now, hoursLeft, candidates, px, valueOf }, limit, log
 
   if (hoursLeft <= CONFIG.noEntryHoursBeforeEnd) { log("  plus d'entrée (fin de saison proche)"); return; }
   if (value === null) return;
+  if (losingDayPause(st, day, seasonId, CONFIG.losingDaysPause)) { log("  pause du jour : deux jours perdants de suite, aucune entrée"); return; }
   const slots = limit - Object.keys(st.positions).length;
   if (slots <= 0) return;
   const entries = candidates.filter(c => !st.positions[c.mint] && px(c.mint)
     && now - (st.cooldowns[c.mint] ?? 0) > CONFIG.reentryCooldownMin * 60e3).slice(0, slots);
   if (!entries.length) { log("  candidats : aucun"); return; }
   for (const c of entries) {
-    const size = Math.floor(Math.min(value * CONFIG.positionPct, st.usdc - 1)); // comme le bot réel : valeur du début de cycle
+    const size = Math.floor(Math.min(value * positionPct, st.usdc - 1)); // comme le bot réel : valeur du début de cycle
     if (size < 10) { log("  pas assez d'USDC pour entrer"); break; }
     const p = px(c.mint);
     const cost = size * CONFIG.costPerSwap;

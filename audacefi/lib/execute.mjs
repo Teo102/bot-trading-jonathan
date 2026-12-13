@@ -156,8 +156,14 @@ export async function executeSwap(ctx, { side, tokenMainnet, amount, amountRaw, 
   if (quote.amountInRaw && BigInt(quote.amountInRaw) !== plan.amountInRaw) await abandon("montant du devis différent de la demande");
   const price = BigInt(quote.price), expo = quote.expo;
   const e = estimate(price, expo);
-  if (refPriceUsd && Math.abs(e.unitUsd / refPriceUsd - 1) > maxDeviation) {
-    await abandon(`prix du devis ${e.unitUsd} trop loin du marché ${refPriceUsd} (> ${maxDeviation * 100} %)`);
+  // Contrôle dans un seul sens (13/12/2026) : on refuse un devis défavorable (achat plus cher, vente moins chère
+  // que le marché). Un devis favorable est accepté jusqu'à 25 %, au-delà le prix est jugé incohérent.
+  // Le 11/12, un achat d'ACT 4 % moins cher que GeckoTerminal avait été refusé ; le témoin papier l'a pris (+154 USDC).
+  if (refPriceUsd) {
+    const dev = e.unitUsd / refPriceUsd - 1;
+    const adverse = side === "buy" ? dev : -dev;
+    if (adverse > maxDeviation) await abandon(`prix du devis ${e.unitUsd} défavorable de ${(adverse * 100).toFixed(1)} % par rapport au marché ${refPriceUsd} (> ${maxDeviation * 100} %)`);
+    if (adverse < -0.25) await abandon(`prix du devis ${e.unitUsd} incohérent avec le marché ${refPriceUsd} (écart ${(dev * 100).toFixed(1)} %)`);
   }
   log(`${what} | devis ${quote.quoteId} : prix ${e.unitUsd} USD, reçu estimé ${e.out}, frais ${e.fee} USDC`);
 
