@@ -45,3 +45,7 @@ Depuis le 10 décembre, le service Phantom gère aussi un témoin papier limité
 Le fichier `journal/fantome-state.json` conserve le témoin et les statistiques dans `control` et `comparison`. Les décisions et opérations du témoin sont enregistrées dans `journal/temoin.log` et `journal/temoin-trades.jsonl`. Phantom protège sa mise après une hausse de 4 % avec un seuil calculé par `1 / (1 - coût par échange)² - 1`. Une sortie peut s’exécuter sous ce seuil entre deux observations.
 
 Phantom et son témoin vendent une seule fois la moitié de chaque position lors du premier cycle où le cours atteint le seuil correspondant à sa durée de détention : +12 % avant 1 h, +10 % entre 1 h et 6 h, +8 % dès 6 h. Les sorties intégrales ont priorité. Quantité et coût de revient restants sont réduits de moitié. Les seuils sont expérimentaux.
+
+## Analyse régulière
+
+`node analyse.mjs` affiche l'analyse de la saison en cours (lecture seule). Sur le serveur, une tâche cron la lance à 00:10 et 12:10 UTC et l'enregistre dans `journal/analyses/`. Pour une saison archivée, `node analyse.mjs --dir journal/saison5 --depuis 2026-12-07 --jusqua 2026-12-12T10`.
