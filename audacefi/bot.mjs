@@ -15,7 +15,7 @@
 //              pas d'entrée le jour qui suit deux jours perdants (engagement de pause), rachat d'un jeton après 24 h (13/12/2026).
 //   saison   : plus d'entrée 14 h avant la fin, tout revendu 2 h avant la fin (la photo finale exige 100 % USDC).
 //   plancher : si l'exposition moyenne reste sous 3 % à J-1, une position SOL de 20 % jusqu'à la sortie finale.
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PublicKey } from "@solana/web3.js";
 import { ROOT, api } from "./lib/client.mjs";
@@ -305,6 +305,7 @@ async function cycle(st) {
 
   // 4. Entrées.
   if (!complete) return;
+  if (flattening) { log("  vente avant veille ou arrêt en cours, aucune entrée"); return; }
   if (pauseDay) { log("  pause du jour : deux jours perdants de suite (réglage du bot), aucune entrée"); return; }
   const open = Object.keys(st.positions).filter((m) => held.includes(m)).length;
   const slots = CONFIG.maxPositions - open;
@@ -370,6 +371,55 @@ async function cycle(st) {
 
 log(`Démarrage ${LIVE ? "EN RÉEL (devnet)" : "en simulation"}${BENCH_UNIVERSE ? ", univers = tout le banc" : ""} | ${JSON.stringify(CONFIG)}`);
 const st = loadState();
+
+// ---------- vente avant la mise en veille ou l'arrêt du Mac (16/12) ----------
+// Pendant la veille, aucun stop ne protège les positions (AudaceFI n'a pas d'ordre stop). Avant de dormir, le bot
+// vend donc tout. Ces ventes ne bloquent pas le rachat du jeton au réveil (pas de pause de 24 h).
+//   SIGUSR1 : envoyé par sleepwatcher juste avant la veille (outils/avant-veille.sh), le bot reste lancé ;
+//   SIGTERM : arrêt du Mac ou de la session, le bot vend puis s'arrête. Sauf si journal/redemarrage existe
+//             (créé par la commande de redémarrage) : il s'arrête alors sans vendre.
+let flattening = false;
+async function flatten(reason) {
+  if (flattening) return;
+  flattening = true;
+  const t0 = Date.now();
+  try {
+    const ctx = await loadContext();
+    const usdc = ctx.config.usdcMintMainnet;
+    const bal = await holdings(ctx);
+    const held = Object.keys(bal).filter((m) => m !== usdc);
+    if (!held.length) { log(`${reason} : rien à vendre, déjà tout en USDC`); return; }
+    const ap = await audacePrices(held);
+    for (const m of held) {
+      const label = st.positions[m]?.symbol ?? m.slice(0, 6);
+      if (ap[m] && bal[m].amount * ap[m] < CONFIG.dustUsd) continue;
+      const pos = st.positions[m];
+      const gain = pos && ap[m] ? ` (${((ap[m] / pos.entry - 1) * 100).toFixed(1)} % depuis l'entrée)` : "";
+      log(`SORTIE ${label} : ${reason}${gain}`);
+      try {
+        await executeSwap(ctx, { side: "sell", tokenMainnet: m, amountRaw: bal[m].raw, dryRun: !LIVE, refPriceUsd: ap[m], maxDeviation: 0.08, log });
+        if (LIVE) delete st.positions[m];
+      } catch (e) { log(`  échec de la sortie ${label} : ${e.message}`); }
+    }
+  } catch (e) { log(`ERREUR pendant « ${reason} » : ${e.message}`); }
+  finally {
+    saveState(st);
+    flattening = false;
+    log(`${reason} : terminé en ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  }
+}
+const DONE_FILE = join(ROOT, "journal", "veille-ok");
+const RESTART_FILE = join(ROOT, "journal", "redemarrage");
+process.on("SIGUSR1", async () => {
+  await flatten("mise en veille du Mac");
+  writeFileSync(DONE_FILE, new Date().toISOString());
+});
+process.on("SIGTERM", async () => {
+  if (existsSync(RESTART_FILE)) { unlinkSync(RESTART_FILE); log("redémarrage demandé, arrêt sans vendre"); process.exit(0); }
+  await flatten("arrêt du Mac");
+  process.exit(0);
+});
+
 for (;;) {
   try { await cycle(st); }
   catch (e) { log(`ERREUR de cycle : ${e instanceof SwapRefused ? "" : e.stack?.split("\n")[0] ?? ""} ${e.message}`); }

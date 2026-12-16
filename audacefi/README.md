@@ -49,3 +49,9 @@ Phantom et son témoin vendent une seule fois la moitié de chaque position lors
 ## Analyse régulière
 
 `node analyse.mjs` affiche l'analyse de la saison en cours (lecture seule). Sur le serveur, une tâche cron la lance à 00:10 et 12:10 UTC et l'enregistre dans `journal/analyses/`. Pour une saison archivée, `node analyse.mjs --dir journal/saison5 --depuis 2026-12-07 --jusqua 2026-12-12T10`.
+
+## Bot sur le Mac (depuis le 16/12)
+
+Le serveur Scaleway ne répond plus depuis le 14/12. Le bot tourne sur le Mac par l'agent `outils/com.teo.audacefi-bot.plist` (démarrage à l'ouverture de session, relance s'il plante). Avant la mise en veille, sleepwatcher lance `outils/avant-veille.sh`, qui demande au bot de tout vendre ; à l'arrêt du Mac, le bot vend tout puis s'arrête. Pour le redémarrer sans vendre, `outils/redemarrer-bot.sh`.
+
+Réglages du bot : tous dans l'objet `CONFIG` en haut de `bot.mjs` (modifiables aussi par variables d'environnement `BOT_...`), plus le plafond de sécurité de 40 trades par jour dans `lib/execute.mjs`.
