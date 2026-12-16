@@ -8,3 +8,6 @@ journal/analyses/
 journal/saison5/
 journal/temoin.log
 journal/temoin-trades.jsonl
+journal/bot-state.json
+journal/trades.jsonl
+journal/service-mac.log

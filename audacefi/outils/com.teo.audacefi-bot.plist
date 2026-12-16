@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Bot AudaceFI sur le Mac : démarre à l'ouverture de session, redémarre s'il plante,
+     empêche la mise en veille automatique tant qu'il tourne (pas la fermeture du capot). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.teo.audacefi-bot</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/caffeinate</string>
+    <string>-i</string>
+    <string>/Users/teobrondel/.nvm/versions/node/v24.19.0/bin/node</string>
+    <string>bot.mjs</string>
+    <string>--live</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/teobrondel/Bot Trading Jonathan/audacefi</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>60</integer>
+  <key>StandardOutPath</key><string>/Users/teobrondel/Bot Trading Jonathan/audacefi/journal/service-mac.log</string>
+  <key>StandardErrorPath</key><string>/Users/teobrondel/Bot Trading Jonathan/audacefi/journal/service-mac.log</string>
+</dict>
+</plist>
