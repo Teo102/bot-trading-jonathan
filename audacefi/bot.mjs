@@ -31,6 +31,8 @@ const CONFIG = {
   stopLoss: num("BOT_STOP_LOSS", 0.05),
   trailStart: num("BOT_TRAIL_START", 0.06),
   trail: num("BOT_TRAIL", 0.04),
+  takeProfitAt: num("BOT_TP_AT", 0.06), // vend la moitié à +6 % (16/12 : jellyjelly monté à +8,6 %, vendu entier à +3,8 %)
+  takeProfitFraction: num("BOT_TP_FRACTION", 0.5),
   breakevenAt: num("BOT_BREAKEVEN_AT", 0.04), // une fois +4 % atteint, le stop remonte au prix d'entrée
   breakevenLock: num("BOT_BREAKEVEN_LOCK", 0.003), // +0,3 % pour couvrir les frais aller-retour
   timeStopHours: num("BOT_TIME_STOP_H", 12),
@@ -243,13 +245,17 @@ async function cycle(st) {
 
   if (complete) log(`valeur ${value.toFixed(2)} USDC (USDC ${usdcAmount.toFixed(2)}, positions ${positionsValue.toFixed(2)}) | jour ${dayPnlPct.toFixed(2)} % (depuis le plus haut ${ddDayPct.toFixed(2)} %) | exposition ${exposurePct.toFixed(1)} % (moy. ${avgExposure.toFixed(1)} %) | trades ${nTrades}/${maxTrades} | fin dans ${hoursLeft.toFixed(1)} h | univers ${universe.length}`);
 
-  const sellAll = async (mint, reason) => {
+  let extraTrades = 0; // échanges passés pendant ce cycle avant les entrées (ventes partielles)
+  const sellAll = async (mint, reason, fraction = 1) => {
     const label = sym(mint);
     if (px(mint) && bal[mint].amount * px(mint) < CONFIG.dustUsd) return; // poussière tolérée
     log(`SORTIE ${label} : ${reason}`);
+    const partial = fraction < 1;
+    const amountRaw = partial ? (bal[mint].raw * BigInt(Math.round(fraction * 1000))) / 1000n : bal[mint].raw;
     try {
-      await executeSwap(ctx, { side: "sell", tokenMainnet: mint, amountRaw: bal[mint].raw, dryRun: !LIVE, refPriceUsd: px(mint), maxDeviation: 0.08, log });
-      if (LIVE) { delete st.positions[mint]; st.cooldowns[mint] = now; }
+      await executeSwap(ctx, { side: "sell", tokenMainnet: mint, amountRaw, dryRun: !LIVE, refPriceUsd: px(mint), maxDeviation: 0.08, log });
+      if (partial) { extraTrades += 1; if (LIVE) st.positions[mint].takeProfitTaken = true; }
+      else if (LIVE) { delete st.positions[mint]; st.cooldowns[mint] = now; }
     } catch (e) { log(`  échec de la sortie ${label} : ${e.message}`); }
   };
 
@@ -283,6 +289,11 @@ async function cycle(st) {
     else if (!pos.floor && (now - pos.openedAt) / 3.6e6 >= CONFIG.timeStopHours && gain < CONFIG.timeStopMinGain) {
       await sellAll(m, `sortie par le temps (${((now - pos.openedAt) / 3.6e6).toFixed(1)} h, gain ${(gain * 100).toFixed(1)} % < ${CONFIG.timeStopMinGain * 100} %)`);
     }
+    // Prise de profit partielle : la moitié à +6 %, le reste suit le stop suiveur. Seulement s'il reste
+    // assez d'échanges aujourd'hui pour sortir ensuite de chaque position ouverte.
+    else if (!pos.floor && !pos.takeProfitTaken && gain >= CONFIG.takeProfitAt && nTrades + extraTrades + 1 + held.length <= maxTrades) {
+      await sellAll(m, `prise de profit partielle (${CONFIG.takeProfitFraction * 100} % vendus à ${(gain * 100).toFixed(1)} %, seuil +${CONFIG.takeProfitAt * 100} %)`, CONFIG.takeProfitFraction);
+    }
     else log(`  garde ${sym(m)} : ${(gain * 100).toFixed(1)} % depuis l'entrée, ${(fromPeak * 100).toFixed(1)} % depuis le plus haut (prix ${ap[m] ? "AudaceFI" : "marché"})`);
   }
 
@@ -291,7 +302,7 @@ async function cycle(st) {
   if (pauseDay) { log("  pause du jour : deux jours perdants de suite (engagement AudaceFI), aucune entrée"); return; }
   const open = Object.keys(st.positions).filter((m) => held.includes(m)).length;
   const slots = CONFIG.maxPositions - open;
-  const tradeBudgetOk = (k) => nTrades + open + 2 * k <= maxTrades; // on garde de quoi sortir de chaque position
+  const tradeBudgetOk = (k) => nTrades + extraTrades + open + 2 * k <= maxTrades; // on garde de quoi sortir de chaque position
   if (hoursLeft <= CONFIG.noEntryHoursBeforeEnd) { log("  plus d'entrée (fin de saison proche)"); return; }
 
   // Plancher d'exposition : à moins de 24 h des entrées interdites, si la moyenne est trop basse, position SOL.
