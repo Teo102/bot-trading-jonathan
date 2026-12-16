@@ -44,7 +44,11 @@ const CONFIG = {
   minChangeM5: num("BOT_MIN_M5", -1),
   reentryCooldownMin: num("BOT_COOLDOWN_MIN", 1440), // 24 h avant de racheter un jeton (13/12 : 5 rachats en saison 5, -196 USDC)
   failedEntryPauseMin: num("BOT_FAILED_ENTRY_PAUSE_MIN", 120), // pause courte après un échec d'entrée
-  dailyHaltPct: num("BOT_DAILY_HALT_PCT", 1.5), // arrêt à -1,5 % du plus haut du jour, marge avant l'engagement de -2 %
+  // 16/12 : les engagements AudaceFI (10 trades, -2 % par jour, pause après 2 jours perdants) ne comptent pas pour le
+  // classement, seulement pour l'Aura et les égalités. Le bot garde ses propres freins, plus larges.
+  dailyHaltPct: num("BOT_DAILY_HALT_PCT", 3), // arrêt à -3 % depuis le plus haut du jour
+  maxTradesPerDay: num("BOT_MAX_TRADES", Infinity), // pas de limite (plafond de sécurité de 40 dans lib/execute.mjs)
+  losingDaysPause: num("BOT_LOSING_DAYS_PAUSE", 0), // 0 = pas de pause après des jours perdants
   noEntryHoursBeforeEnd: num("BOT_NO_ENTRY_H", 14),
   flattenHoursBeforeEnd: num("BOT_FLATTEN_H", 2),
   exposureFloorPct: num("BOT_EXPOSURE_FLOOR", 3),
@@ -238,12 +242,12 @@ async function cycle(st) {
   const dayPnlPct = st.dayStartValue ? (value / st.dayStartValue - 1) * 100 : 0;
   const ddDayPct = complete ? drawdownFromDayHighPct(st, value) : NaN;
   const maxDailyLoss = reg.commitments?.maxDailyLossPct ?? 2;
-  const haltAt = Math.min(CONFIG.dailyHaltPct, maxDailyLoss);
-  const pauseDay = season ? losingDayPause(st, day, season.id, reg.commitments?.cooldownAfterLosingDays ?? 2) : false;
+  const haltAt = CONFIG.dailyHaltPct;
+  const pauseDay = season && CONFIG.losingDaysPause > 0 ? losingDayPause(st, day, season.id, CONFIG.losingDaysPause) : false;
   const nTrades = tradesToday();
-  const maxTrades = reg.commitments?.maxTradesPerDay ?? 10;
+  const maxTrades = CONFIG.maxTradesPerDay;
 
-  if (complete) log(`valeur ${value.toFixed(2)} USDC (USDC ${usdcAmount.toFixed(2)}, positions ${positionsValue.toFixed(2)}) | jour ${dayPnlPct.toFixed(2)} % (depuis le plus haut ${ddDayPct.toFixed(2)} %) | exposition ${exposurePct.toFixed(1)} % (moy. ${avgExposure.toFixed(1)} %) | trades ${nTrades}/${maxTrades} | fin dans ${hoursLeft.toFixed(1)} h | univers ${universe.length}`);
+  if (complete) log(`valeur ${value.toFixed(2)} USDC (USDC ${usdcAmount.toFixed(2)}, positions ${positionsValue.toFixed(2)}) | jour ${dayPnlPct.toFixed(2)} % (depuis le plus haut ${ddDayPct.toFixed(2)} %) | exposition ${exposurePct.toFixed(1)} % (moy. ${avgExposure.toFixed(1)} %) | trades ${nTrades}${Number.isFinite(maxTrades) ? "/" + maxTrades : " (sans limite)"} | fin dans ${hoursLeft.toFixed(1)} h | univers ${universe.length}`);
 
   let extraTrades = 0; // échanges passés pendant ce cycle avant les entrées (ventes partielles)
   const sellAll = async (mint, reason, fraction = 1) => {
@@ -268,9 +272,11 @@ async function cycle(st) {
   // 2. Perte journalière, mesurée depuis le plus haut du jour comme AudaceFI : tout en USDC et arrêt jusqu'à minuit UTC.
   if (complete && st.haltedDay !== day && ddDayPct <= -haltAt) {
     st.haltedDay = day;
+    st.haltedAtPct = haltAt;
     log(`ARRÊT DU JOUR : ${ddDayPct.toFixed(2)} % depuis le plus haut du jour (seuil ${haltAt} %, engagement ${maxDailyLoss} %)`);
   }
-  if (st.haltedDay === day) {
+  // Un arrêt décidé avec un autre seuil (avant un changement de réglage) ne compte plus.
+  if (st.haltedDay === day && st.haltedAtPct === haltAt) {
     for (const m of held) await sellAll(m, "arrêt journalier");
     return;
   }
@@ -299,7 +305,7 @@ async function cycle(st) {
 
   // 4. Entrées.
   if (!complete) return;
-  if (pauseDay) { log("  pause du jour : deux jours perdants de suite (engagement AudaceFI), aucune entrée"); return; }
+  if (pauseDay) { log("  pause du jour : deux jours perdants de suite (réglage du bot), aucune entrée"); return; }
   const open = Object.keys(st.positions).filter((m) => held.includes(m)).length;
   const slots = CONFIG.maxPositions - open;
   const tradeBudgetOk = (k) => nTrades + extraTrades + open + 2 * k <= maxTrades; // on garde de quoi sortir de chaque position

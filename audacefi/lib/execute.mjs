@@ -128,7 +128,9 @@ export async function executeSwap(ctx, { side, tokenMainnet, amount, amountRaw, 
   if (reg.seasonId !== season.id) throw new SwapRefused("l'inscription ne correspond pas à la saison active");
   if (side === "buy" && allowEntry && !allowEntry.eligible && !allowEntry.exempt) throw new SwapRefused(`${label} n'est pas éligible cette saison`);
   if (side === "buy" && amountInHuman > MAX_USDC) throw new SwapRefused(`achat de ${amountInHuman} USDC au-dessus du plafond ${MAX_USDC}`);
-  const maxTrades = reg.commitments?.maxTradesPerDay ?? 10;
+  // Depuis le 16/12, le bot ne suit plus l'engagement de 10 trades par jour (il ne compte pas pour le classement).
+  // Ce plafond large ne sert qu'à arrêter une boucle d'achats en cas de bug.
+  const maxTrades = Number(process.env.AUDACEFI_MAX_TRADES_PER_DAY || 40);
   if (tradesToday() >= maxTrades) throw new SwapRefused(`plafond de ${maxTrades} trades par jour atteint`);
   if ((await conn.getGenesisHash()) !== DEVNET_GENESIS) throw new SwapRefused("le RPC n'est pas le devnet");
   const wallet = loadWallet(player);
