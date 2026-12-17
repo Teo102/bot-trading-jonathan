@@ -201,6 +201,12 @@ async function cycle(st) {
   const usdc = config.usdcMintMainnet;
   const season = state.season.active;
   const now = Date.now();
+  // Réveil après un sommeil du Mac (17/12) : les cycles normaux sont espacés de 5 min. Un écart plus long veut dire que
+  // le Mac dormait, ou qu'il fait un réveil de nuit (Power Nap, toutes les ~15 min capot fermé). Dans ce cas le bot
+  // surveille et vend, mais n'achète pas : il n'achète que si le cycle d'avant était lui aussi éveillé.
+  const gapMin = st.lastCycleAt ? (now - st.lastCycleAt) / 60e3 : 0;
+  const justWoke = gapMin > (2 * CONFIG.cycleSec) / 60;
+  st.lastCycleAt = now;
 
   if (LIVE && !season) {
     log(`Pas de saison active, en attente (début ${state.season.upcoming?.startsAt ?? "?"}).`);
@@ -306,6 +312,7 @@ async function cycle(st) {
   // 4. Entrées.
   if (!complete) return;
   if (flattening) { log("  vente avant veille ou arrêt en cours, aucune entrée"); return; }
+  if (justWoke) { log(`  réveil après ${gapMin.toFixed(0)} min de sommeil du Mac : pas d'achat à ce cycle (réveil de nuit possible)`); return; }
   if (pauseDay) { log("  pause du jour : deux jours perdants de suite (réglage du bot), aucune entrée"); return; }
   const open = Object.keys(st.positions).filter((m) => held.includes(m)).length;
   const slots = CONFIG.maxPositions - open;
