@@ -336,7 +336,9 @@ async function cycle(st) {
     .filter((m) => now - (st.cooldowns[m] ?? 0) > CONFIG.reentryCooldownMin * 60e3)
     .map((m) => ({ mint: m, ...md[m] }))
     .filter((c) => c.liquidityUsd >= CONFIG.minLiquidityUsd && c.volumeH1 >= CONFIG.minVolumeH1Usd
-      && c.h1 >= CONFIG.minChangeH1 && c.h6 >= CONFIG.minChangeH6 && c.m5 >= CONFIG.minChangeM5)
+      && c.h1 >= CONFIG.minChangeH1 && c.h6 >= CONFIG.minChangeH6 && c.m5 >= CONFIG.minChangeM5
+      // Données absurdes (17/12 : PYTH et MET à +500 000 % sur 1 h, prix GeckoTerminal faux) : écartées d'office.
+      && c.h1 <= 100 && c.h6 <= 200)
     .sort((a, b) => b.h1 - a.h1);
   log(`  candidats (${candidates.length}) : ${candidates.length ? candidates.slice(0, 5).map((c) => `${c.symbol} (1 h ${c.h1} %, 6 h ${c.h6} %)`).join(", ") : "aucun"}`);
 
@@ -397,9 +399,11 @@ async function flatten(reason) {
     const held = Object.keys(bal).filter((m) => m !== usdc);
     if (!held.length) { log(`${reason} : rien à vendre, déjà tout en USDC`); return; }
     const ap = await audacePrices(held);
-    for (const m of held) {
+    // Toutes les ventes en même temps (17/12) : le Mac s'endort une trentaine de secondes après la fermeture du
+    // capot, et une vente prend 5 à 20 s. Une par une, la deuxième était coupée par la veille (Fartcoin à 08:41).
+    await Promise.all(held.map(async (m) => {
       const label = st.positions[m]?.symbol ?? m.slice(0, 6);
-      if (ap[m] && bal[m].amount * ap[m] < CONFIG.dustUsd) continue;
+      if (ap[m] && bal[m].amount * ap[m] < CONFIG.dustUsd) return;
       const pos = st.positions[m];
       const gain = pos && ap[m] ? ` (${((ap[m] / pos.entry - 1) * 100).toFixed(1)} % depuis l'entrée)` : "";
       log(`SORTIE ${label} : ${reason}${gain}`);
@@ -407,7 +411,7 @@ async function flatten(reason) {
         await executeSwap(ctx, { side: "sell", tokenMainnet: m, amountRaw: bal[m].raw, dryRun: !LIVE, refPriceUsd: ap[m], maxDeviation: 0.08, log });
         if (LIVE) delete st.positions[m];
       } catch (e) { log(`  échec de la sortie ${label} : ${e.message}`); }
-    }
+    }));
   } catch (e) { log(`ERREUR pendant « ${reason} » : ${e.message}`); }
   finally {
     saveState(st);
