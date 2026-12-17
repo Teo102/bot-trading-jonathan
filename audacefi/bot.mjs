@@ -417,8 +417,19 @@ async function flatten(reason) {
 }
 const DONE_FILE = join(ROOT, "journal", "veille-ok");
 const RESTART_FILE = join(ROOT, "journal", "redemarrage");
+// Pause courte (17/12) : outils/pause-courte.sh, lancé juste avant de fermer le capot, demande de garder les positions
+// pour cette fermeture seulement. La demande vaut 2 h ; passé ce délai ou une fois utilisée, le bot revend à la fermeture.
+const SHORT_PAUSE_FILE = join(ROOT, "journal", "pause-courte");
+const SHORT_PAUSE_MAX_MIN = 120;
 process.on("SIGUSR1", async () => {
-  await flatten("mise en veille du Mac");
+  let keep = false;
+  if (existsSync(SHORT_PAUSE_FILE)) {
+    const askedAt = Date.parse(readFileSync(SHORT_PAUSE_FILE, "utf8").trim());
+    unlinkSync(SHORT_PAUSE_FILE);
+    keep = Number.isFinite(askedAt) && Date.now() - askedAt < SHORT_PAUSE_MAX_MIN * 60e3;
+    log(keep ? "mise en veille du Mac : pause courte demandée, positions gardées" : "mise en veille du Mac : demande de pause courte trop ancienne, ignorée");
+  }
+  if (!keep) await flatten("mise en veille du Mac");
   writeFileSync(DONE_FILE, new Date().toISOString());
 });
 process.on("SIGTERM", async () => {
