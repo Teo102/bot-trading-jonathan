@@ -1,0 +1,28 @@
+# Suivi des saisons AudaceFI
+
+But : voir, saison après saison, si les gains tiennent une fois les coûts réels comptés, et si les règles ajoutées auraient aidé sur les saisons passées. « Coûts réels » = 0,6 % par échange sur un vrai réseau (frais de pool, impact, robots), contre 0,1 % chez AudaceFI.
+
+## Résultats
+
+| Saison | Règles | AudaceFI | Coûts réels (estimés) | Trades fermés | Gagnants |
+|---|---|---|---|---|---|
+| 5 (07–12/12) | réglages de la saison 5 | -1,70 % (-170 USDC) | -4,5 % (-453) | 19 | 9 |
+| 5 rejouée | règles du 18/12 sur les mêmes entrées | +1,4 % (+138) | -1,2 % (-115) | 16 | 10 |
+| 6 (14–19/12), au 18/12 08:40 UTC | règles du 13 au 17/12, bot sur le Mac dès le 16/12 | +1,90 % (+187) | environ -0,5 % (-45) | 15 environ | 10 environ |
+
+## Rejeu de la saison 5 (18/12)
+
+Script : `outils/rejeu-saison5.mjs`. Il reprend les 19 trades fermés (entrée, meilleur gain vu, raison et résultat de sortie, tirés d'`analyse.mjs` sur l'archive de la saison 5) et applique les règles ajoutées depuis :
+
+- vente de la moitié à +6 % : ACT +4, ANTFUN -32, USELESS +19 (net -9) ;
+- pas de rachat d'un jeton avant 24 h : jellyjelly -24, USELESS +29, BIRB +79 (net +84) ;
+- contrôle du devis dans un seul sens : l'achat d'ACT à 03:45 le 11/12 aurait eu lieu (+154 d'après le témoin) au lieu du rachat à 05:45 (-79), soit +233 ;
+- arrêt du jour à -3 % depuis le plus haut, trades sans limite, vente avant veille, filtre des signaux absurdes : sans effet calculable (pas d'arrêt du jour en saison 5 ; les 55 cycles bloqués par la limite de 10 trades et les places libérées par les trades supprimés auraient pu donner d'autres trades, inconnus).
+
+Limites : ACT fait à lui seul 233 des 308 USDC gagnés ; sans lui, la saison 5 rejouée finit à -95 USDC (-1,0 %). Le rejeu ne connaît que le meilleur gain de chaque trade, pas l'ordre des mouvements. Les données brutes de la saison 5 sont sur le serveur Scaleway, injoignable depuis le 14/12.
+
+## Ce qu'il faut regarder à chaque fin de saison
+
+1. Résultat AudaceFI et résultat aux coûts réels (volume × 0,5 % de plus).
+2. Rejouer la saison précédente avec les règles du moment, pour voir si une règle ne tient que grâce à un seul trade.
+3. Les règles qui coûtent : vente partielle sur les gros gagnants (ANTFUN -32), stop au prix d'entrée jamais armé entre +2 et +4 % (Fartcoin le 17/12, -84).
