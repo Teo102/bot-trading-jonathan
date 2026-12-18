@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { api } from "./lib/client.mjs";
 import { TOKEN_PROGRAM_ID } from "./lib/bench.mjs";
 import { conn, loadContext, JOURNAL } from "./lib/execute.mjs";
+import { readTrades, confirmedTrades, positionsFromTrades } from "./lib/trades.mjs";
 
 let CAPITAL_DEPART = Number(process.env.BILAN_CAPITAL ?? 10000);
 const FRAIS_AUDACEFI = 0.001;
@@ -51,21 +52,13 @@ if (DEPUIS && !process.env.BILAN_CAPITAL) {
   } catch {}
 }
 if (DEPUIS) console.log(`Période depuis ${DEPUIS}, capital de départ ${CAPITAL_DEPART.toFixed(2)} USDC`);
-const trades = readFileSync(JOURNAL, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((t) => t.status === "confirmed" && t.ts >= DEPUIS);
+const trades = confirmedTrades(readTrades(JOURNAL)).filter((t) => t.ts >= DEPUIS);
 const notionnel = (t) => (t.side === "buy" ? t.amountIn : t.amountOut ?? t.amountIn * (t.priceUsd ?? 0));
 const volume = trades.reduce((s, t) => s + notionnel(t), 0);
 const fraisPayes = trades.reduce((s, t) => s + (t.feeUsdc ?? 0), 0);
 
-// Trades fermés : achat puis vente du même jeton, appariés dans l'ordre.
-const ouverts = {};
-const fermes = [];
-for (const t of trades) {
-  if (t.side === "buy") (ouverts[t.tokenMainnet] ??= []).push(t);
-  else {
-    const b = ouverts[t.tokenMainnet]?.shift();
-    if (b) fermes.push({ token: t.token, achat: b.amountIn, vente: t.amountOut, ts: t.ts });
-  }
-}
+// Trades fermés : une position n'est fermée qu'une fois toute la quantité revendue (ventes partielles additionnées, 18/12).
+const fermes = positionsFromTrades(trades).closed.map((p) => ({ token: p.token, achat: p.cost, vente: p.proceeds, ts: p.closedAt }));
 
 const pnl = valeur - CAPITAL_DEPART;
 const pct = (x) => `${x >= 0 ? "+" : ""}${((x / CAPITAL_DEPART) * 100).toFixed(2)} %`;

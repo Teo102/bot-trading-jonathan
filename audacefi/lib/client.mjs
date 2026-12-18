@@ -9,7 +9,9 @@ const KEY = process.env.AUDACEFI_API_KEY;
 const BASE = (process.env.AUDACEFI_API_BASE || "https://sandbox.audacefi.app/api").replace(/\/$/, "");
 
 if (!KEY) throw new Error("AUDACEFI_API_KEY vide dans audacefi/.env");
-if (!BASE.startsWith("https://sandbox.")) throw new Error(`Base refusée (bac à sable uniquement) : ${BASE}`);
+// Adresse exacte du bac à sable (18/12 : avant, un simple préfixe « https://sandbox. » suffisait).
+const SANDBOX = "https://sandbox.audacefi.app/api";
+if (BASE !== SANDBOX) throw new Error(`Base refusée (bac à sable uniquement, ${SANDBOX}) : ${BASE}`);
 
 export class ApiError extends Error {
   constructor(status, body, path) {

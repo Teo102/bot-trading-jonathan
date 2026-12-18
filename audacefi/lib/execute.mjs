@@ -1,6 +1,7 @@
 // Exécution d'un swap sur le banc AudaceFI (devnet), réutilisable par swap.mjs et bot.mjs.
 // En simulation (dryRun), aucun appel POST, aucune lecture de la clé du portefeuille.
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { readTrades, uncertainTrades } from "./trades.mjs";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import bs58 from "bs58";
@@ -24,19 +25,40 @@ const DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
 export const conn = new Connection(RPC, "confirmed");
 
 export class SwapRefused extends Error {}
+// Ordre diffusé dont on ne sait pas s'il a eu lieu : le bot ne doit pas acheter tant que ce n'est pas tiré au clair.
+export class SwapUncertain extends Error {}
 
 export function journal(entry) {
   mkdirSync(join(ROOT, "journal"), { recursive: true });
   appendFileSync(JOURNAL, JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n");
 }
 
-// Trades confirmés depuis minuit UTC (les plafonds journaliers d'AudaceFI suivent le jour UTC).
+// Ordres du jour UTC : confirmés, plus ceux dont l'issue est inconnue (ils ont peut-être eu lieu).
+// Le journal est lu ligne par ligne : une ligne tronquée ne remet plus le compteur à zéro (18/12).
 export function tradesToday() {
   const day = new Date().toISOString().slice(0, 10);
-  try {
-    return readFileSync(JOURNAL, "utf8").trim().split("\n").filter(Boolean)
-      .map((l) => JSON.parse(l)).filter((t) => t.status === "confirmed" && t.ts.startsWith(day)).length;
-  } catch { return 0; }
+  const rows = readTrades(JOURNAL).filter((t) => t.ts.startsWith(day));
+  return rows.filter((t) => t.status === "confirmed").length + uncertainTrades(rows).length;
+}
+
+// Issue réelle d'une transaction sur le devnet (18/12, revue de Jonathan : deux ordres Fartcoin notés « failed »
+// le 17/12 avaient bien eu lieu). Renvoie { state: "confirmed" | "failed" | "absent", deltas } où deltas donne,
+// pour chaque mint devnet, la variation du solde du joueur.
+export async function chainOutcome(signature, player) {
+  const st = (await conn.getSignatureStatuses([signature], { searchTransactionHistory: true })).value[0];
+  if (!st) return { state: "absent" };
+  if (st.err) return { state: "failed", error: JSON.stringify(st.err) };
+  if (st.confirmationStatus !== "confirmed" && st.confirmationStatus !== "finalized") return { state: "absent" };
+  const tx = await conn.getParsedTransaction(signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" }).catch(() => null);
+  const deltas = {};
+  const owner = player.toBase58();
+  for (const [list, sign] of [[tx?.meta?.preTokenBalances, -1], [tx?.meta?.postTokenBalances, 1]]) {
+    for (const b of list ?? []) {
+      if (b.owner !== owner) continue;
+      deltas[b.mint] = (deltas[b.mint] ?? 0) + sign * Number(b.uiTokenAmount.uiAmountString ?? 0);
+    }
+  }
+  return { state: "confirmed", deltas, slot: st.slot };
 }
 
 export async function loadContext() {
@@ -130,8 +152,14 @@ export async function executeSwap(ctx, { side, tokenMainnet, amount, amountRaw, 
   if (side === "buy" && amountInHuman > MAX_USDC) throw new SwapRefused(`achat de ${amountInHuman} USDC au-dessus du plafond ${MAX_USDC}`);
   // Depuis le 16/12, le bot ne suit plus l'engagement de 10 trades par jour (il ne compte pas pour le classement).
   // Ce plafond large ne sert qu'à arrêter une boucle d'achats en cas de bug.
+  // Il ne bloque que les achats : une vente réduit le risque et doit toujours rester possible (18/12).
   const maxTrades = Number(process.env.AUDACEFI_MAX_TRADES_PER_DAY || 40);
-  if (tradesToday() >= maxTrades) throw new SwapRefused(`plafond de ${maxTrades} trades par jour atteint`);
+  if (side === "buy" && tradesToday() >= maxTrades) throw new SwapRefused(`plafond de ${maxTrades} trades par jour atteint (achats bloqués, ventes permises)`);
+  // Un ordre à l'issue inconnue peut avoir eu lieu : pas de nouvel achat tant qu'il n'est pas rapproché.
+  if (side === "buy") {
+    const u = uncertainTrades(readTrades(JOURNAL)).filter((t) => Date.now() - Date.parse(t.ts) < 48 * 3.6e6);
+    if (u.length) throw new SwapRefused(`${u.length} ordre(s) à l'issue inconnue (${u.map((t) => t.token).join(", ")}), achats suspendus : lancer node outils/rapprocher.mjs`);
+  }
   if ((await conn.getGenesisHash()) !== DEVNET_GENESIS) throw new SwapRefused("le RPC n'est pas le devnet");
   const wallet = loadWallet(player);
 
@@ -173,37 +201,70 @@ export async function executeSwap(ctx, { side, tokenMainnet, amount, amountRaw, 
   const tx = buildTx({ price, expo, blockhash });
   tx.partialSign(wallet);
   const signature = bs58.encode(tx.signature);
+  // L'intention et la signature sont notées avant toute diffusion : si le bot s'arrête au milieu,
+  // l'ordre reste visible comme « pending » et peut être retrouvé sur la chaîne.
+  journal({ ...base, intentId, quoteId: quote.quoteId, priceUsd: e.unitUsd, signature, status: "pending" });
   await postSignature(intentId, signature);
 
-  let cosigned;
+  const outMint = plan.direction === "buy" ? plan.tokenMintDevnet : plan.usdcMintDevnet;
+  // Attend l'issue sur la chaîne jusqu'à l'expiration du blockhash (environ 1 min 30), puis tranche.
+  const settle = async () => {
+    for (let i = 0; i < 40; i++) {
+      const o = await chainOutcome(signature, player).catch(() => null);
+      if (o && o.state !== "absent") return o;
+      const h = await conn.getBlockHeight("confirmed").catch(() => 0);
+      if (h > lastValidBlockHeight + 10) return (await chainOutcome(signature, player).catch(() => null)) ?? { state: "unknown" };
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    return { state: "unknown" };
+  };
+  const finish = async (o, note) => {
+    if (o.state === "confirmed") {
+      await postResult(intentId, { status: "confirmed" }).catch(() => {});
+      const real = o.deltas?.[outMint];
+      const entry = { ...base, intentId, quoteId: quote.quoteId, priceUsd: e.unitUsd, amountOut: real > 0 ? real : e.out, feeUsdc: e.fee,
+        signature, status: "confirmed", ...(note ? { note } : {}) };
+      journal(entry);
+      log(`CONFIRMÉ ${what}${note ? ` (${note})` : ""} https://explorer.solana.com/tx/${signature}?cluster=devnet`);
+      return entry;
+    }
+    if (o.state === "failed" || o.state === "absent") {
+      const error = o.state === "failed" ? o.error : "transaction absente de la chaîne après expiration";
+      await postResult(intentId, { status: "failed", error }).catch(() => {});
+      journal({ ...base, intentId, signature, status: "failed", chainChecked: true, error });
+      throw new Error(`échec sur la chaîne : ${error}`);
+    }
+    journal({ ...base, intentId, signature, status: "unknown", error: note });
+    throw new SwapUncertain(`issue inconnue (${note}), signature ${signature} à rapprocher avant de recommencer`);
+  };
+
   try {
-    cosigned = await postCosign(intentId, {
+    await postCosign(intentId, {
       quoteId: quote.quoteId,
       transaction: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"),
     });
   } catch (err) {
     if (err instanceof ApiError && err.code.startsWith("COSIGN_") && err.code !== "COSIGN_CHAIN_ERROR") {
       const error = `cosign_refused:${err.code}${err.body?.reason ? `:${err.body.reason}` : ""} (nothing was broadcast)`;
-      await postResult(intentId, { status: "failed", error });
-      journal({ ...base, intentId, status: "refused", error });
+      await postResult(intentId, { status: "failed", error }).catch(() => {});
+      journal({ ...base, intentId, signature, status: "refused", error });
       throw new SwapRefused(`refus du serveur ${err.code} : ${err.message}. Rien n'a été diffusé.`);
     }
-    journal({ ...base, intentId, signature, status: "unknown", error: err.message });
-    throw new Error(`issue inconnue à l'envoi (${err.message}), signature ${signature} à vérifier avant de recommencer`);
+    // Erreur réseau ou serveur : la transaction a peut-être été diffusée, on regarde la chaîne.
+    log(`  co-signature sans réponse (${err.message}), vérification sur la chaîne`);
+    return finish(await settle(), `co-signature sans réponse : ${err.message}`);
   }
 
-  const sent = cosigned.signature ?? signature;
   try {
-    const r = await conn.confirmTransaction({ signature: sent, blockhash, lastValidBlockHeight }, "confirmed");
-    if (r.value.err) throw new Error(JSON.stringify(r.value.err));
+    const r = await conn.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, "confirmed");
+    if (r.value.err) return finish({ state: "failed", error: JSON.stringify(r.value.err) });
+    // Confirmée : on lit les quantités réelles ; si le RPC ne la montre pas encore, on garde l'estimation du devis.
+    const o = await chainOutcome(signature, player).catch(() => null);
+    return finish(o?.state === "confirmed" ? o : { state: "confirmed", deltas: {} });
   } catch (err) {
-    await postResult(intentId, { status: "failed", error: err.message });
-    journal({ ...base, intentId, signature: sent, status: "failed", error: err.message });
-    throw new Error(`échec sur la chaîne : ${err.message}`);
+    // Le 17/12, « block height exceeded » pour deux ordres qui avaient bien eu lieu : on vérifie avant de conclure.
+    log(`  confirmation interrompue (${err.message.split("\n")[0].slice(0, 120)}), vérification sur la chaîne`);
+    const o = await settle();
+    return finish(o, o.state === "confirmed" ? "retrouvé sur la chaîne après une confirmation interrompue" : err.message.slice(0, 200));
   }
-  await postResult(intentId, { status: "confirmed" });
-  const entry = { ...base, intentId, quoteId: quote.quoteId, priceUsd: e.unitUsd, amountOut: e.out, feeUsdc: e.fee, signature: sent, status: "confirmed" };
-  journal(entry);
-  log(`CONFIRMÉ ${what} https://explorer.solana.com/tx/${sent}?cluster=devnet`);
-  return entry;
 }

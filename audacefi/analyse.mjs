@@ -11,6 +11,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ROOT, api } from "./lib/client.mjs";
+import { readTrades, confirmedTrades, positionsFromTrades, uncertainTrades } from "./lib/trades.mjs";
 
 const args = process.argv.slice(2);
 const opt = (k) => (args.includes(k) ? args[args.indexOf(k) + 1] : undefined);
@@ -22,7 +23,8 @@ const COUT_REEL = 0.006, FRAIS_AFI = 0.001;
 const lire = (f) => { const p = join(DIR, f); return existsSync(p) ? readFileSync(p, "utf8") : ""; };
 const jsonl = (txt) => txt.trim().split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
 const botLog = lire("bot.log") || readFileSync(join(ROOT, "journal", "bot.log"), "utf8");
-const tradesTxt = lire("trades.jsonl") || lire("trades-reel.jsonl");
+const tradesFile = [join(DIR, "trades.jsonl"), join(DIR, "trades-reel.jsonl")].find(existsSync);
+const tousOrdres = tradesFile ? readTrades(tradesFile) : [];
 
 let saison = null, classement = null;
 try {
@@ -41,7 +43,8 @@ const JUSQUA = opt("--jusqua") ?? "9999";
 const dansPeriode = (ts) => ts >= DEPUIS && ts <= JUSQUA;
 
 const L = botLog.split("\n").filter((l) => l.includes("[LIVE]") && dansPeriode(l.slice(0, 24)));
-const T = jsonl(tradesTxt).filter((t) => t.status === "confirmed" && dansPeriode(t.ts));
+const T = confirmedTrades(tousOrdres).filter((t) => dansPeriode(t.ts));
+const incertains = uncertainTrades(tousOrdres).filter((t) => dansPeriode(t.ts));
 
 // ---------- relevés de valeur ----------
 const vals = [];
@@ -51,11 +54,8 @@ let pic = -Infinity, mdd = 0;
 for (const x of vals) { pic = Math.max(pic, x.v); mdd = Math.min(mdd, x.v / pic - 1); }
 
 // ---------- trades fermés ----------
-const ouverts = {}, fermes = [];
-for (const t of T) {
-  if (t.side === "buy") (ouverts[t.tokenMainnet] ??= []).push(t);
-  else { const b = ouverts[t.tokenMainnet]?.shift(); if (b) fermes.push({ sym: t.token, buy: b, sell: t }); }
-}
+// Une position n'est fermée qu'une fois toute la quantité revendue (ventes partielles additionnées, 18/12).
+const { closed: fermes, open: ouverts } = positionsFromTrades(T);
 const entrees = [], sorties = [], gardes = {};
 for (const l of L) {
   const ts = l.slice(0, 24); let m;
@@ -65,16 +65,17 @@ for (const l of L) {
 }
 const genre = (w = "") => /stop de perte/.test(w) ? "stop -5 %" : /suiveur/.test(w) ? "stop suiveur" : /prix d'entrée/.test(w) ? "stop au prix d'entrée"
   : /temps/.test(w) ? "sortie à 12 h" : /fin de saison/.test(w) ? "fin de saison" : /arrêt/.test(w) ? "arrêt du jour" : "autre";
-const lignes = fermes.filter((f) => f.sym !== "SOL" || f.buy.amountIn > 50).map((f) => {
-  const e = entrees.filter((x) => x.sym === f.sym && x.ts <= f.buy.ts).pop();
-  const x = sorties.filter((x) => x.sym === f.sym && x.ts <= f.sell.ts).pop();
-  const g = (gardes[f.sym] ?? []).filter(([ts]) => ts > f.buy.ts && ts < f.sell.ts).map((a) => a[1]);
-  const pnl = f.sell.amountOut - f.buy.amountIn;
-  const reel = pnl - (f.buy.amountIn + f.sell.amountOut) * (COUT_REEL - FRAIS_AFI);
-  return { sym: f.sym, ts: f.buy.ts, h: (Date.parse(f.sell.ts) - Date.parse(f.buy.ts)) / 3.6e6, e, best: g.length ? Math.max(...g) : null,
-    worst: g.length ? Math.min(...g) : null, why: genre(x?.why), pnl, reel, pct: (pnl / f.buy.amountIn) * 100 };
+const lignes = fermes.filter((f) => f.token !== "SOL" || f.cost > 50).map((f) => {
+  const sym = f.token.trim();
+  const e = entrees.filter((x) => x.sym === sym && x.ts <= f.openedAt).pop();
+  const x = sorties.filter((x) => x.sym === sym && x.ts <= f.closedAt).pop();
+  const g = (gardes[sym] ?? []).filter(([ts]) => ts > f.openedAt && ts < f.closedAt).map((a) => a[1]);
+  const reel = f.pnl - (f.cost + f.proceeds) * (COUT_REEL - FRAIS_AFI);
+  return { sym, ts: f.openedAt, h: (Date.parse(f.closedAt) - Date.parse(f.openedAt)) / 3.6e6, e, best: g.length ? Math.max(...g) : null,
+    worst: g.length ? Math.min(...g) : null, why: genre(x?.why) + (f.sells.length > 1 ? ` (${f.sells.length} ventes)` : ""),
+    pnl: f.pnl, reel, pct: (f.pnl / f.cost) * 100 };
 });
-const enCours = Object.values(ouverts).flat().map((b) => b.token);
+const enCours = ouverts.map((b) => b.token);
 
 // ---------- événements ----------
 const compte = (re) => L.filter((l) => re.test(l)).length;
@@ -127,6 +128,7 @@ for (const r of lignes) {
   p(`  ${r.ts.slice(5, 16)}  ${r.sym.padEnd(11)} ${(r.h.toFixed(1) + " h").padStart(6)} ${String(r.e?.h1 ?? "?").padStart(6)} ${String(r.e?.h6 ?? "?").padStart(6)} ${String(r.e?.m5 ?? "?").padStart(6)} ${r.e ? (r.e.liq / 1e6).toFixed(1).padStart(4) + " M" : "   ?  "} ${(r.best ?? NaN).toFixed(1).padStart(7)} ${(r.worst ?? NaN).toFixed(1).padStart(6)}   ${r.why.padEnd(22)} ${usd(r.pnl).padStart(6)} ${usd(r.reel).padStart(9)}`);
 }
 if (enCours.length) p(`  En cours : ${enCours.join(", ")}.`);
+if (incertains.length) p(`  ALERTE : ${incertains.length} ordre(s) à l'issue inconnue, à rapprocher avec outils/rapprocher.mjs (${incertains.map((t) => t.ts.slice(5, 16) + " " + t.side + " " + t.token).join(", ")}).`);
 if (lignes.length) {
   p(`  Total ${usd(somme(lignes, "pnl"))} USDC chez AudaceFI, ${usd(somme(lignes, "reel"))} avec coûts réels. Gagnants ${lignes.filter((r) => r.pnl > 0).length}/${lignes.length} (${lignes.filter((r) => r.reel > 0).length}/${lignes.length} avec coûts réels).`);
   const g = lignes.filter((r) => r.pnl > 0), pe = lignes.filter((r) => r.pnl <= 0);

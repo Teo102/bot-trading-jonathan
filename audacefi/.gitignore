@@ -14,3 +14,9 @@ journal/service-mac.log
 journal/veille-ok
 journal/redemarrage
 journal/pause-courte
+journal/bot-state.json.bak
+journal/bot-state.json.tmp
+journal/bot-state-simulation.json.bak
+journal/bot-state-simulation.json.tmp
+journal/alertes.log
+journal/veille-echec

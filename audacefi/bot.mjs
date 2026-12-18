@@ -11,16 +11,17 @@
 //              on prend les plus fortes hausses sur 1 h, 2 positions au plus, 15 % du portefeuille chacune.
 //   sortie   : stop à -5 % du prix d'entrée, stop suiveur à -4 % du plus haut dès +6 %,
 //              sortie par le temps si la position n'a pas pris +2 % après 12 h (ajoutée le 08/12/2026).
-//   journée  : arrêt et tout en USDC à -1,5 % depuis le plus haut du jour UTC (engagement AudaceFI de -2 %, mesuré ainsi),
-//              pas d'entrée le jour qui suit deux jours perdants (engagement de pause), rachat d'un jeton après 24 h (13/12/2026).
+//   journée  : arrêt et tout en USDC à -3 % depuis le plus haut du jour UTC (16/12), rachat d'un jeton après 24 h (13/12/2026).
 //   saison   : plus d'entrée 14 h avant la fin, tout revendu 2 h avant la fin (la photo finale exige 100 % USDC).
-//   plancher : si l'exposition moyenne reste sous 3 % à J-1, une position SOL de 20 % jusqu'à la sortie finale.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+//   plancher : si l'exposition moyenne reste sous 3 % à J-1, une position SOL de 15 % (une place) jusqu'à la sortie finale.
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { PublicKey } from "@solana/web3.js";
 import { ROOT, api } from "./lib/client.mjs";
 import { TOKEN_PROGRAM_ID, deriveAta, deriveBenchPdas } from "./lib/bench.mjs";
-import { conn, loadContext, executeSwap, tradesToday, SwapRefused, JOURNAL } from "./lib/execute.mjs";
+import { conn, loadContext, executeSwap, tradesToday, SwapRefused, SwapUncertain, JOURNAL } from "./lib/execute.mjs";
+import { readTrades } from "./lib/trades.mjs";
 import { updateDay, drawdownFromDayHighPct, losingDayPause } from "./lib/discipline.mjs";
 
 const num = (k, d) => Number(process.env[k] ?? d);
@@ -70,11 +71,44 @@ function log(msg) {
   console.log(line);
   appendFileSync(LOG_FILE, line + "\n");
 }
-function loadState() {
-  try { return JSON.parse(readFileSync(STATE_FILE, "utf8")); }
-  catch { return { positions: {}, cooldowns: {}, day: null, dayStartValue: null, haltedDay: null, exposure: { sum: 0, n: 0 } }; }
+// Alerte (18/12) : ligne ALERTE dans le journal, copie dans journal/alertes.log et notification macOS si possible.
+function alert(msg) {
+  log(`ALERTE ${msg}`);
+  try { appendFileSync(join(ROOT, "journal", "alertes.log"), `${new Date().toISOString()} ${msg}\n`); } catch {}
+  if (process.platform === "darwin") execFile("osascript", ["-e", `display notification ${JSON.stringify(msg.slice(0, 200))} with title "Bot AudaceFI"`], () => {});
 }
-const saveState = (s) => writeFileSync(STATE_FILE, JSON.stringify(s, null, 2));
+
+// État : écrit dans un fichier temporaire puis renommé (pas de fichier à moitié écrit), avec une copie de la
+// version précédente. Si le fichier est illisible, on reprend la copie (18/12, revue de Jonathan : un état perdu
+// faisait repartir le prix d'entrée du prix du moment, une position à -10 % affichait 0 % et n'était pas vendue).
+const emptyState = () => ({ positions: {}, cooldowns: {}, day: null, dayStartValue: null, haltedDay: null, exposure: { sum: 0, n: 0 } });
+function loadState() {
+  for (const f of [STATE_FILE, STATE_FILE + ".bak"]) {
+    if (!existsSync(f)) continue;
+    try { const s = JSON.parse(readFileSync(f, "utf8")); if (f !== STATE_FILE) alert(`état illisible, repris de la copie ${f}`); return s; }
+    catch (e) { log(`état illisible (${f}) : ${e.message}`); }
+  }
+  if (existsSync(STATE_FILE)) alert("état et copie illisibles : positions reconstruites depuis le journal des ordres");
+  return emptyState();
+}
+function saveState(s) {
+  const tmp = STATE_FILE + ".tmp";
+  writeFileSync(tmp, JSON.stringify(s, null, 2));
+  if (existsSync(STATE_FILE)) copyFileSync(STATE_FILE, STATE_FILE + ".bak");
+  renameSync(tmp, STATE_FILE);
+}
+
+// Position détenue sans fiche dans l'état (état perdu, ordre à l'issue inconnue) : prix d'entrée et heure repris du
+// dernier achat du journal, même non confirmé. Sans achat connu, le prix du moment, et les achats sont bloqués.
+function adoptPosition(m, p, symbol, fromAudace) {
+  const buy = readTrades(JOURNAL).filter((t) => t.side === "buy" && t.tokenMainnet === m && t.priceUsd && t.status !== "aborted" && t.status !== "refused").pop();
+  if (buy && Date.now() - Date.parse(buy.ts) < 72 * 3.6e6) {
+    log(`  ${symbol} : position sans fiche, prix d'entrée repris du journal (${buy.priceUsd}, ${buy.ts.slice(0, 16)}), plus haut inconnu`);
+    return { entry: buy.priceUsd, peak: Math.max(buy.priceUsd, p), openedAt: Date.parse(buy.ts), symbol: buy.token?.trim() || symbol, adopted: true, entrySource: "journal", peakUnknown: true };
+  }
+  alert(`${symbol} détenu sans achat connu : prix d'entrée pris au prix du moment ${p}, achats bloqués tant que la position est ouverte`);
+  return { entry: p, peak: p, openedAt: Date.now(), symbol, adopted: true, entrySource: fromAudace ? "audacefi" : "marche", entryUnknown: true };
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- données de marché (mainnet) ----------
@@ -212,6 +246,11 @@ async function cycle(st) {
     log(`Pas de saison active, en attente (début ${state.season.upcoming?.startsAt ?? "?"}).`);
     return;
   }
+  // Nouvelle saison : remise à zéro de ce qui ne vaut que pour une saison (arrêt du jour, exposition moyenne).
+  if (season && st.seasonId !== season.id) {
+    if (st.seasonId) log(`nouvelle saison ${season.id} : arrêt du jour et exposition moyenne remis à zéro`);
+    st.seasonId = season.id; st.haltedDay = null; st.haltedAtPct = null; st.exposure = { sum: 0, n: 0 };
+  }
   const endsAt = season ? Date.parse(season.endsAt) : Date.parse(state.season.upcoming?.endsAt ?? 0);
   const hoursLeft = (endsAt - now) / 3.6e6;
 
@@ -224,11 +263,13 @@ async function cycle(st) {
 
   const bal = await holdings(ctx);
   const held = Object.keys(bal).filter((m) => m !== usdc);
-  const md = await marketData([...new Set([...universe, ...held, SOL_MAINNET])]);
-
-  // Prix des positions : ceux d'AudaceFI (Jupiter), qui servent aux exécutions et au classement.
-  // GeckoTerminal ne sert plus qu'à repérer les hausses. Repli sur GeckoTerminal si AudaceFI n'a pas de prix.
+  // Prix des positions d'abord : ceux d'AudaceFI (Jupiter), qui servent aux exécutions et au classement.
+  // Une panne de GeckoTerminal ne doit plus empêcher les stops (18/12) : sans données de marché, le bot
+  // surveille ses positions avec les prix AudaceFI et n'achète rien.
   const ap = await audacePrices(held);
+  let md = {}, marketOk = true;
+  try { md = await marketData([...new Set([...universe, ...held, SOL_MAINNET])]); }
+  catch (e) { marketOk = false; log(`données de marché indisponibles (${e.message}) : stops vérifiés avec les prix AudaceFI, aucune entrée`); }
   const px = (m) => [ap[m], md[m]?.priceUsd].map(Number).find(p => Number.isFinite(p) && p > 0);
   const sym = (m) => md[m]?.symbol ?? st.positions[m]?.symbol ?? m.slice(0, 6);
   rebaseEntries(st, held, ap);
@@ -259,6 +300,8 @@ async function cycle(st) {
   const sellAll = async (mint, reason, fraction = 1) => {
     const label = sym(mint);
     if (px(mint) && bal[mint].amount * px(mint) < CONFIG.dustUsd) return; // poussière tolérée
+    if (selling.has(mint)) { log(`  ${label} : une vente est déjà en cours, rien de plus`); return; }
+    selling.add(mint);
     log(`SORTIE ${label} : ${reason}`);
     const partial = fraction < 1;
     const amountRaw = partial ? (bal[mint].raw * BigInt(Math.round(fraction * 1000))) / 1000n : bal[mint].raw;
@@ -266,7 +309,8 @@ async function cycle(st) {
       await executeSwap(ctx, { side: "sell", tokenMainnet: mint, amountRaw, dryRun: !LIVE, refPriceUsd: px(mint), maxDeviation: 0.08, log });
       if (partial) { extraTrades += 1; if (LIVE) st.positions[mint].takeProfitTaken = true; }
       else if (LIVE) { delete st.positions[mint]; st.cooldowns[mint] = now; }
-    } catch (e) { log(`  échec de la sortie ${label} : ${e.message}`); }
+    } catch (e) { alert(`échec de la sortie ${label} (${reason}) : ${e.message.split("\n")[0].slice(0, 200)}. Position toujours ouverte, nouvel essai au prochain cycle`); }
+    finally { selling.delete(mint); }
   };
 
   // 1. Fin de saison : tout en USDC.
@@ -276,12 +320,16 @@ async function cycle(st) {
   }
 
   // 2. Perte journalière, mesurée depuis le plus haut du jour comme AudaceFI : tout en USDC et arrêt jusqu'à minuit UTC.
-  if (complete && st.haltedDay !== day && ddDayPct <= -haltAt) {
+  // Un arrêt décidé avec un autre seuil (avant un changement de réglage) ne compte plus, mais le nouveau seuil
+  // reste vérifié le même jour (18/12 : avant, l'ancien arrêt empêchait tout nouveau déclenchement).
+  const haltedNow = st.haltedDay === day && st.haltedAtPct === haltAt;
+  if (st.haltedDay === day && !haltedNow && !st.haltLiftLogged) { log(`  arrêt du jour pris au seuil ${st.haltedAtPct} %, levé par le nouveau seuil ${haltAt} %`); st.haltLiftLogged = true; }
+  if (complete && !haltedNow && ddDayPct <= -haltAt) {
     st.haltedDay = day;
     st.haltedAtPct = haltAt;
+    st.haltLiftLogged = false;
     log(`ARRÊT DU JOUR : ${ddDayPct.toFixed(2)} % depuis le plus haut du jour (seuil ${haltAt} %, engagement ${maxDailyLoss} %)`);
   }
-  // Un arrêt décidé avec un autre seuil (avant un changement de réglage) ne compte plus.
   if (st.haltedDay === day && st.haltedAtPct === haltAt) {
     for (const m of held) await sellAll(m, "arrêt journalier");
     return;
@@ -290,8 +338,8 @@ async function cycle(st) {
   // 3. Stops sur les positions ouvertes.
   for (const m of held) {
     const p = px(m);
-    if (!p) { log(`  pas de prix pour ${sym(m)}, position gardée`); continue; }
-    const pos = (st.positions[m] ??= { entry: p, peak: p, openedAt: now, symbol: sym(m), adopted: true, entrySource: ap[m] ? "audacefi" : "marche" });
+    if (!p) { alert(`aucun prix pour ${sym(m)} (ni AudaceFI ni marché) : stops non vérifiés à ce cycle`); continue; }
+    const pos = (st.positions[m] ??= adoptPosition(m, p, sym(m), Boolean(ap[m])));
     pos.peak = Math.max(pos.peak, p);
     const gain = p / pos.entry - 1;
     const fromPeak = p / pos.peak - 1;
@@ -311,6 +359,9 @@ async function cycle(st) {
 
   // 4. Entrées.
   if (!complete) return;
+  if (!marketOk) return;
+  const unknownEntry = held.filter((m) => st.positions[m]?.entryUnknown);
+  if (unknownEntry.length) { log(`  position au prix d'entrée inconnu (${unknownEntry.map(sym).join(", ")}) : aucune entrée`); return; }
   if (flattening) { log("  vente avant veille ou arrêt en cours, aucune entrée"); return; }
   if (justWoke) { log(`  réveil après ${gapMin.toFixed(0)} min de sommeil du Mac : pas d'achat à ce cycle (réveil de nuit possible)`); return; }
   if (pauseDay) { log("  pause du jour : deux jours perdants de suite (réglage du bot), aucune entrée"); return; }
@@ -319,9 +370,11 @@ async function cycle(st) {
   const tradeBudgetOk = (k) => nTrades + extraTrades + open + 2 * k <= maxTrades; // on garde de quoi sortir de chaque position
   if (hoursLeft <= CONFIG.noEntryHoursBeforeEnd) { log("  plus d'entrée (fin de saison proche)"); return; }
 
+  if (slots <= 0) return;
   // Plancher d'exposition : à moins de 24 h des entrées interdites, si la moyenne est trop basse, position SOL.
+  // Depuis le 18/12, elle prend une place et la taille normale (15 %), comme toute position (avant : 20 % en plus).
   if (season && hoursLeft <= CONFIG.noEntryHoursBeforeEnd + 24 && avgExposure < CONFIG.exposureFloorPct && !held.includes(SOL_MAINNET) && tradeBudgetOk(1)) {
-    const size = Math.floor(value * 0.2);
+    const size = Math.floor(Math.min(value * CONFIG.positionPct, usdcAmount - 1));
     log(`PLANCHER D'EXPOSITION : moyenne ${avgExposure.toFixed(1)} % < ${CONFIG.exposureFloorPct} %, achat de SOL pour ${size} USDC`);
     try {
       const r = await executeSwap(ctx, { side: "buy", tokenMainnet: SOL_MAINNET, amount: size, dryRun: !LIVE, refPriceUsd: md[SOL_MAINNET]?.priceUsd, log });
@@ -330,7 +383,6 @@ async function cycle(st) {
     return;
   }
 
-  if (slots <= 0) return;
   const candidates = universe
     .filter((m) => !held.includes(m) && md[m])
     .filter((m) => now - (st.cooldowns[m] ?? 0) > CONFIG.reentryCooldownMin * 60e3)
@@ -372,6 +424,7 @@ async function cycle(st) {
       if (LIVE) st.positions[c.mint] = { entry: r.priceUsd, peak: r.priceUsd, openedAt: now, symbol: c.symbol, entrySource: "audacefi" };
       k++;
     } catch (e) {
+      if (e instanceof SwapUncertain) { alert(`achat de ${c.symbol} à l'issue inconnue : ${e.message}. Lancer node outils/rapprocher.mjs --ecrire`); break; }
       log(`  échec de l'entrée ${c.symbol} : ${e.message.split("\n")[0].slice(0, 200)} (pause de ${CONFIG.failedEntryPauseMin / 60} h sur ce jeton)`);
       st.cooldowns[c.mint] = now - (CONFIG.reentryCooldownMin - CONFIG.failedEntryPauseMin) * 60e3; // pause courte, pas de nouvel essai à chaque cycle
     }
@@ -388,36 +441,53 @@ const st = loadState();
 //   SIGTERM : arrêt du Mac ou de la session, le bot vend puis s'arrête. Sauf si journal/redemarrage existe
 //             (créé par la commande de redémarrage) : il s'arrête alors sans vendre.
 let flattening = false;
+const selling = new Set(); // jetons dont la vente est en cours (cycle et veille ne vendent jamais deux fois le même)
+// Renvoie true seulement si, après les ventes, il ne reste plus rien à vendre (vérifié sur les soldes).
 async function flatten(reason) {
-  if (flattening) return;
+  if (flattening) return false;
   flattening = true;
   const t0 = Date.now();
+  let ok = false;
   try {
     const ctx = await loadContext();
     const usdc = ctx.config.usdcMintMainnet;
     const bal = await holdings(ctx);
     const held = Object.keys(bal).filter((m) => m !== usdc);
-    if (!held.length) { log(`${reason} : rien à vendre, déjà tout en USDC`); return; }
+    if (!held.length) { log(`${reason} : rien à vendre, déjà tout en USDC`); ok = true; return ok; }
     const ap = await audacePrices(held);
     // Toutes les ventes en même temps (17/12) : le Mac s'endort une trentaine de secondes après la fermeture du
     // capot, et une vente prend 5 à 20 s. Une par une, la deuxième était coupée par la veille (Fartcoin à 08:41).
     await Promise.all(held.map(async (m) => {
       const label = st.positions[m]?.symbol ?? m.slice(0, 6);
       if (ap[m] && bal[m].amount * ap[m] < CONFIG.dustUsd) return;
+      // Une vente déjà lancée par le cycle : on attend qu'elle finisse au lieu d'en lancer une deuxième.
+      for (let i = 0; selling.has(m) && i < 60; i++) await sleep(500);
+      if (selling.has(m)) return;
+      selling.add(m);
       const pos = st.positions[m];
       const gain = pos && ap[m] ? ` (${((ap[m] / pos.entry - 1) * 100).toFixed(1)} % depuis l'entrée)` : "";
       log(`SORTIE ${label} : ${reason}${gain}`);
       try {
-        await executeSwap(ctx, { side: "sell", tokenMainnet: m, amountRaw: bal[m].raw, dryRun: !LIVE, refPriceUsd: ap[m], maxDeviation: 0.08, log });
+        const cur = (await holdings(ctx))[m];
+        if (!cur) return;
+        await executeSwap(ctx, { side: "sell", tokenMainnet: m, amountRaw: cur.raw, dryRun: !LIVE, refPriceUsd: ap[m], maxDeviation: 0.08, log });
         if (LIVE) delete st.positions[m];
-      } catch (e) { log(`  échec de la sortie ${label} : ${e.message}`); }
+      } catch (e) { log(`  échec de la sortie ${label} : ${e.message.split("\n")[0].slice(0, 200)}`); }
+      finally { selling.delete(m); }
     }));
-  } catch (e) { log(`ERREUR pendant « ${reason} » : ${e.message}`); }
+    if (!LIVE) { ok = true; return ok; }
+    // Vérification sur les soldes : la clôture n'est déclarée réussie que s'il ne reste rien.
+    const after = await holdings(ctx);
+    const left = Object.keys(after).filter((m) => m !== usdc && !(ap[m] && after[m].amount * ap[m] < CONFIG.dustUsd));
+    ok = left.length === 0;
+    if (!ok) alert(`${reason} : ventes incomplètes, encore détenu ${left.map((m) => st.positions[m]?.symbol ?? m.slice(0, 6)).join(", ")}`);
+  } catch (e) { alert(`ERREUR pendant « ${reason} » : ${e.message}`); }
   finally {
     saveState(st);
     flattening = false;
-    log(`${reason} : terminé en ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    log(`${reason} : ${ok ? "terminé" : "INCOMPLET"} en ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   }
+  return ok;
 }
 const DONE_FILE = join(ROOT, "journal", "veille-ok");
 const RESTART_FILE = join(ROOT, "journal", "redemarrage");
@@ -433,8 +503,9 @@ process.on("SIGUSR1", async () => {
     keep = Number.isFinite(askedAt) && Date.now() - askedAt < SHORT_PAUSE_MAX_MIN * 60e3;
     log(keep ? "mise en veille du Mac : pause courte demandée, positions gardées" : "mise en veille du Mac : demande de pause courte trop ancienne, ignorée");
   }
-  if (!keep) await flatten("mise en veille du Mac");
-  writeFileSync(DONE_FILE, new Date().toISOString());
+  const ok = keep || (await flatten("mise en veille du Mac"));
+  // veille-ok seulement si tout est vendu (ou gardé exprès) ; sinon veille-echec, que avant-veille.sh signale.
+  writeFileSync(ok ? DONE_FILE : DONE_FILE.replace("veille-ok", "veille-echec"), new Date().toISOString());
 });
 process.on("SIGTERM", async () => {
   if (existsSync(RESTART_FILE)) { unlinkSync(RESTART_FILE); log("redémarrage demandé, arrêt sans vendre"); process.exit(0); }
