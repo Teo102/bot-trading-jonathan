@@ -3,6 +3,9 @@
 # Demande au bot AudaceFI de tout vendre (signal USR1) et attend qu'il ait fini, 25 s au plus.
 DIR="/Users/teobrondel/Bot Trading Jonathan/audacefi"
 PID=$(pgrep -f "node bot.mjs --live" | head -1)
+# Portefeuilles papier : ils vendent aussi avant la veille (sauf « veille »), sans attente (aucun ordre réel).
+FPID=$(pgrep -f "node fantome.mjs" | head -1)
+[ -n "$FPID" ] && kill -USR1 "$FPID"
 [ -z "$PID" ] && exit 0
 rm -f "$DIR/journal/veille-ok" "$DIR/journal/veille-echec"
 kill -USR1 "$PID"

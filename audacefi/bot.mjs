@@ -23,38 +23,9 @@ import { TOKEN_PROGRAM_ID, deriveAta, deriveBenchPdas } from "./lib/bench.mjs";
 import { conn, loadContext, executeSwap, tradesToday, SwapRefused, SwapUncertain, JOURNAL } from "./lib/execute.mjs";
 import { readTrades } from "./lib/trades.mjs";
 import { updateDay, drawdownFromDayHighPct, losingDayPause } from "./lib/discipline.mjs";
+import { makeConfig, isCandidate, exitDecision } from "./lib/regles.mjs";
 
-const num = (k, d) => Number(process.env[k] ?? d);
-const CONFIG = {
-  cycleSec: num("BOT_CYCLE_SEC", 300),
-  maxPositions: num("BOT_MAX_POSITIONS", 2),
-  positionPct: num("BOT_POSITION_PCT", 0.15),
-  stopLoss: num("BOT_STOP_LOSS", 0.05),
-  trailStart: num("BOT_TRAIL_START", 0.06),
-  trail: num("BOT_TRAIL", 0.04),
-  takeProfitAt: num("BOT_TP_AT", 0.06), // vend la moitié à +6 % (16/12 : jellyjelly monté à +8,6 %, vendu entier à +3,8 %)
-  takeProfitFraction: num("BOT_TP_FRACTION", 0.5),
-  breakevenAt: num("BOT_BREAKEVEN_AT", 0.04), // une fois +4 % atteint, le stop remonte au prix d'entrée
-  breakevenLock: num("BOT_BREAKEVEN_LOCK", 0.003), // +0,3 % pour couvrir les frais aller-retour
-  timeStopHours: num("BOT_TIME_STOP_H", 12),
-  timeStopMinGain: num("BOT_TIME_STOP_MIN_GAIN", 0.02),
-  minLiquidityUsd: num("BOT_MIN_LIQ", 1000000),
-  minVolumeH1Usd: num("BOT_MIN_VOL_H1", 25000),
-  minChangeH1: num("BOT_MIN_H1", 2),
-  minChangeH6: num("BOT_MIN_H6", 0),
-  minChangeM5: num("BOT_MIN_M5", -1),
-  reentryCooldownMin: num("BOT_COOLDOWN_MIN", 1440), // 24 h avant de racheter un jeton (13/12 : 5 rachats en saison 5, -196 USDC)
-  failedEntryPauseMin: num("BOT_FAILED_ENTRY_PAUSE_MIN", 120), // pause courte après un échec d'entrée
-  // 16/12 : les engagements AudaceFI (10 trades, -2 % par jour, pause après 2 jours perdants) ne comptent pas pour le
-  // classement, seulement pour l'Aura et les égalités. Le bot garde ses propres freins, plus larges.
-  dailyHaltPct: num("BOT_DAILY_HALT_PCT", 3), // arrêt à -3 % depuis le plus haut du jour
-  maxTradesPerDay: num("BOT_MAX_TRADES", Infinity), // pas de limite (plafond de sécurité de 40 dans lib/execute.mjs)
-  losingDaysPause: num("BOT_LOSING_DAYS_PAUSE", 0), // 0 = pas de pause après des jours perdants
-  noEntryHoursBeforeEnd: num("BOT_NO_ENTRY_H", 14),
-  flattenHoursBeforeEnd: num("BOT_FLATTEN_H", 2),
-  exposureFloorPct: num("BOT_EXPOSURE_FLOOR", 3),
-  dustUsd: 1,
-};
+const CONFIG = makeConfig();
 const SOL_MAINNET = "So11111111111111111111111111111111111111112";
 
 const args = process.argv.slice(2);
@@ -96,6 +67,21 @@ function saveState(s) {
   writeFileSync(tmp, JSON.stringify(s, null, 2));
   if (existsSync(STATE_FILE)) copyFileSync(STATE_FILE, STATE_FILE + ".bak");
   renameSync(tmp, STATE_FILE);
+}
+
+// Instantané du marché à chaque cycle (21/12, revue) : une ligne par cycle dans journal/marche.jsonl pour les
+// analyses (signaux pris et manqués), et le dernier dans journal/marche-dernier.json pour le fantôme.
+const SNAP_FILE = join(ROOT, "journal", LIVE ? "marche.jsonl" : "marche-simulation.jsonl");
+const SNAP_LAST = join(ROOT, "journal", LIVE ? "marche-dernier.json" : "marche-dernier-simulation.json");
+function writeSnapshot({ ts, seasonId, endsAt, justWoke, universe, md }) {
+  try {
+    const tokens = {};
+    for (const [m, d] of Object.entries(md)) tokens[m] = [d.symbol?.trim(), d.priceUsd, Math.round(d.liquidityUsd), Math.round(d.volumeH1), d.m5, d.h1, d.h6];
+    const snap = { ts, seasonId, endsAt, justWoke, source: dexBlocked ? "gecko" : "dexscreener", fields: ["symbol", "priceUsd", "liquidityUsd", "volumeH1", "m5", "h1", "h6"], universe, tokens };
+    appendFileSync(SNAP_FILE, JSON.stringify(snap) + "\n");
+    writeFileSync(SNAP_LAST + ".tmp", JSON.stringify(snap));
+    renameSync(SNAP_LAST + ".tmp", SNAP_LAST);
+  } catch (e) { log(`instantané du marché non écrit : ${e.message}`); }
 }
 
 // Position détenue sans fiche dans l'état (état perdu, ordre à l'issue inconnue) : prix d'entrée et heure repris du
@@ -150,9 +136,10 @@ async function marketDataGecko(mints) {
         priceUsd: Number(t.attributes.price_usd),
         liquidityUsd: own ? Number(own.attributes.reserve_in_usd) : 0,
         volumeH1: own ? Number(own.attributes.volume_usd?.h1 ?? 0) : 0,
-        m5: Number(chg.m5 ?? 0),
-        h1: Number(chg.h1 ?? 0),
-        h6: Number(chg.h6 ?? 0),
+        // Variation absente = NaN (21/12, revue) : elle ne passe plus les filtres comme si elle valait 0.
+        m5: Number(chg.m5 ?? NaN),
+        h1: Number(chg.h1 ?? NaN),
+        h6: Number(chg.h6 ?? NaN),
       };
     }
   }
@@ -174,9 +161,9 @@ async function marketDataDex(mints) {
           priceUsd: Number(p.priceUsd),
           liquidityUsd: p.liquidity?.usd ?? 0,
           volumeH1: p.volume?.h1 ?? 0,
-          m5: p.priceChange?.m5 ?? 0,
-          h1: p.priceChange?.h1 ?? 0,
-          h6: p.priceChange?.h6 ?? 0,
+          m5: p.priceChange?.m5 ?? NaN,
+          h1: p.priceChange?.h1 ?? NaN,
+          h6: p.priceChange?.h6 ?? NaN,
         };
       }
     }
@@ -266,10 +253,12 @@ async function cycle(st) {
   // Prix des positions d'abord : ceux d'AudaceFI (Jupiter), qui servent aux exécutions et au classement.
   // Une panne de GeckoTerminal ne doit plus empêcher les stops (18/12) : sans données de marché, le bot
   // surveille ses positions avec les prix AudaceFI et n'achète rien.
+  // 21/12 (revue) : les stops n'attendent plus le téléchargement de tout l'univers (jusqu'à plusieurs minutes quand
+  // GeckoTerminal limite les requêtes). Seules les positions sans prix AudaceFI demandent le marché avant les stops.
   const ap = await audacePrices(held);
-  let md = {}, marketOk = true;
-  try { md = await marketData([...new Set([...universe, ...held, SOL_MAINNET])]); }
-  catch (e) { marketOk = false; log(`données de marché indisponibles (${e.message}) : stops vérifiés avec les prix AudaceFI, aucune entrée`); }
+  let md = {};
+  const noAp = held.filter((m) => !ap[m]);
+  if (noAp.length) { try { md = await marketData(noAp); } catch (e) { log(`prix de marché indisponibles pour ${noAp.length} position(s) (${e.message})`); } }
   const px = (m) => [ap[m], md[m]?.priceUsd].map(Number).find(p => Number.isFinite(p) && p > 0);
   const sym = (m) => md[m]?.symbol ?? st.positions[m]?.symbol ?? m.slice(0, 6);
   rebaseEntries(st, held, ap);
@@ -297,9 +286,10 @@ async function cycle(st) {
   if (complete) log(`valeur ${value.toFixed(2)} USDC (USDC ${usdcAmount.toFixed(2)}, positions ${positionsValue.toFixed(2)}) | jour ${dayPnlPct.toFixed(2)} % (depuis le plus haut ${ddDayPct.toFixed(2)} %) | exposition ${exposurePct.toFixed(1)} % (moy. ${avgExposure.toFixed(1)} %) | trades ${nTrades}${Number.isFinite(maxTrades) ? "/" + maxTrades : " (sans limite)"} | fin dans ${hoursLeft.toFixed(1)} h | univers ${universe.length}`);
 
   let extraTrades = 0; // échanges passés pendant ce cycle avant les entrées (ventes partielles)
-  const sellAll = async (mint, reason, fraction = 1) => {
+  const sellAll = async (mint, reason, fraction = 1, final = false) => {
     const label = sym(mint);
-    if (px(mint) && bal[mint].amount * px(mint) < CONFIG.dustUsd) return; // poussière tolérée
+    // Poussière tolérée, sauf en fin de saison : la photo finale exige 100 % USDC (21/12, revue).
+    if (!final && px(mint) && bal[mint].amount * px(mint) < CONFIG.dustUsd) return;
     if (selling.has(mint)) { log(`  ${label} : une vente est déjà en cours, rien de plus`); return; }
     selling.add(mint);
     log(`SORTIE ${label} : ${reason}`);
@@ -315,7 +305,11 @@ async function cycle(st) {
 
   // 1. Fin de saison : tout en USDC.
   if (hoursLeft <= CONFIG.flattenHoursBeforeEnd) {
-    for (const m of held) await sellAll(m, `fin de saison dans ${hoursLeft.toFixed(1)} h, retour en USDC`);
+    for (const m of held) await sellAll(m, `fin de saison dans ${hoursLeft.toFixed(1)} h, retour en USDC`, 1, true);
+    if (LIVE && held.length) {
+      const left = Object.keys(await holdings(ctx)).filter((m) => m !== usdc);
+      if (left.length) alert(`fin de saison : encore détenu ${left.map(sym).join(", ")} (même en poussière), à vendre avant la photo finale`);
+    }
     return;
   }
 
@@ -340,24 +334,19 @@ async function cycle(st) {
     const p = px(m);
     if (!p) { alert(`aucun prix pour ${sym(m)} (ni AudaceFI ni marché) : stops non vérifiés à ce cycle`); continue; }
     const pos = (st.positions[m] ??= adoptPosition(m, p, sym(m), Boolean(ap[m])));
-    pos.peak = Math.max(pos.peak, p);
-    const gain = p / pos.entry - 1;
-    const fromPeak = p / pos.peak - 1;
-    if (gain <= -CONFIG.stopLoss) await sellAll(m, `stop de perte (${(gain * 100).toFixed(1)} %)`);
-    else if (pos.peak / pos.entry - 1 >= CONFIG.trailStart && fromPeak <= -CONFIG.trail) await sellAll(m, `stop suiveur (${(fromPeak * 100).toFixed(1)} % depuis le plus haut, gain ${(gain * 100).toFixed(1)} %)`);
-    else if (!pos.floor && pos.peak / pos.entry - 1 >= CONFIG.breakevenAt && gain <= CONFIG.breakevenLock) await sellAll(m, `stop au prix d'entrée (plus haut ${((pos.peak / pos.entry - 1) * 100).toFixed(1)} %, gain ${(gain * 100).toFixed(1)} %)`);
-    else if (!pos.floor && (now - pos.openedAt) / 3.6e6 >= CONFIG.timeStopHours && gain < CONFIG.timeStopMinGain) {
-      await sellAll(m, `sortie par le temps (${((now - pos.openedAt) / 3.6e6).toFixed(1)} h, gain ${(gain * 100).toFixed(1)} % < ${CONFIG.timeStopMinGain * 100} %)`);
-    }
-    // Prise de profit partielle : la moitié à +6 %, le reste suit le stop suiveur. Seulement s'il reste
-    // assez d'échanges aujourd'hui pour sortir ensuite de chaque position ouverte.
-    else if (!pos.floor && !pos.takeProfitTaken && gain >= CONFIG.takeProfitAt && nTrades + extraTrades + 1 + held.length <= maxTrades) {
-      await sellAll(m, `prise de profit partielle (${CONFIG.takeProfitFraction * 100} % vendus à ${(gain * 100).toFixed(1)} %, seuil +${CONFIG.takeProfitAt * 100} %)`, CONFIG.takeProfitFraction);
-    }
-    else log(`  garde ${sym(m)} : ${(gain * 100).toFixed(1)} % depuis l'entrée, ${(fromPeak * 100).toFixed(1)} % depuis le plus haut (prix ${ap[m] ? "AudaceFI" : "marché"})`);
+    const d = exitDecision(pos, p, now, CONFIG, { canTakeProfit: nTrades + extraTrades + 1 + held.length <= maxTrades });
+    if (d.kind !== "garde") await sellAll(m, d.reason, d.fraction);
+    else log(`  garde ${sym(m)} : ${(d.gain * 100).toFixed(1)} % depuis l'entrée, ${(d.fromPeak * 100).toFixed(1)} % depuis le plus haut (prix ${ap[m] ? "AudaceFI" : "marché"})`);
   }
 
-  // 4. Entrées.
+  // 4. Données de marché de tout l'univers, une fois les positions protégées. Un instantané est écrit à chaque
+  // cycle (journal/marche.jsonl et marche-dernier.json) : il sert au fantôme et aux analyses des signaux manqués.
+  let marketOk = true;
+  try { md = { ...md, ...(await marketData([...new Set([...universe, ...held, SOL_MAINNET])])) }; }
+  catch (e) { marketOk = false; log(`données de marché indisponibles (${e.message}) : aucune entrée`); }
+  if (marketOk) writeSnapshot({ ts: new Date().toISOString(), seasonId: season?.id ?? null, endsAt: season?.endsAt ?? null, justWoke, universe, md });
+
+  // 5. Entrées.
   if (!complete) return;
   if (!marketOk) return;
   const unknownEntry = held.filter((m) => st.positions[m]?.entryUnknown);
@@ -377,7 +366,7 @@ async function cycle(st) {
     const size = Math.floor(Math.min(value * CONFIG.positionPct, usdcAmount - 1));
     log(`PLANCHER D'EXPOSITION : moyenne ${avgExposure.toFixed(1)} % < ${CONFIG.exposureFloorPct} %, achat de SOL pour ${size} USDC`);
     try {
-      const r = await executeSwap(ctx, { side: "buy", tokenMainnet: SOL_MAINNET, amount: size, dryRun: !LIVE, refPriceUsd: md[SOL_MAINNET]?.priceUsd, log });
+      const r = await track(executeSwap(ctx, { side: "buy", tokenMainnet: SOL_MAINNET, amount: size, dryRun: !LIVE, refPriceUsd: md[SOL_MAINNET]?.priceUsd, log }));
       if (LIVE) st.positions[SOL_MAINNET] = { entry: r.priceUsd, peak: r.priceUsd, openedAt: now, symbol: "SOL", floor: true, entrySource: "audacefi" };
     } catch (e) { log(`  échec de l'achat plancher : ${e.message}`); }
     return;
@@ -387,10 +376,7 @@ async function cycle(st) {
     .filter((m) => !held.includes(m) && md[m])
     .filter((m) => now - (st.cooldowns[m] ?? 0) > CONFIG.reentryCooldownMin * 60e3)
     .map((m) => ({ mint: m, ...md[m] }))
-    .filter((c) => c.liquidityUsd >= CONFIG.minLiquidityUsd && c.volumeH1 >= CONFIG.minVolumeH1Usd
-      && c.h1 >= CONFIG.minChangeH1 && c.h6 >= CONFIG.minChangeH6 && c.m5 >= CONFIG.minChangeM5
-      // Données absurdes (17/12 : PYTH et MET à +500 000 % sur 1 h, prix GeckoTerminal faux) : écartées d'office.
-      && c.h1 <= 100 && c.h6 <= 200)
+    .filter((c) => isCandidate(c, CONFIG))
     .sort((a, b) => b.h1 - a.h1);
   log(`  candidats (${candidates.length}) : ${candidates.length ? candidates.slice(0, 5).map((c) => `${c.symbol} (1 h ${c.h1} %, 6 h ${c.h6} %)`).join(", ") : "aucun"}`);
 
@@ -403,7 +389,10 @@ async function cycle(st) {
     try {
       const b = await conn.getTokenAccountBalance(deriveAta(new PublicKey(m.mintDevnet), vaultAuthority));
       return Number(b.value.uiAmountString) * priceUsd >= usdcIn * 1.2;
-    } catch { return false; }
+    } catch (e) {
+      // Compte absent : le coffre n'a vraiment rien. Autre erreur (réseau) : on ne sait pas, pas de pause de 6 h.
+      return /could not find account|Invalid param/i.test(e.message) ? false : null;
+    }
   }
 
   let k = 0;
@@ -412,14 +401,19 @@ async function cycle(st) {
     if (!tradeBudgetOk(k + 1)) { log("  budget de trades du jour insuffisant pour une nouvelle entrée"); break; }
     const size = Math.floor(Math.min(value * CONFIG.positionPct, usdcAmount - 1));
     if (size < 10) { log("  pas assez d'USDC pour entrer"); break; }
-    if (!(await vaultCanPay(c.mint, size, c.priceUsd))) {
+    // 21/12 (revue) : demande de veille ou fin de saison pendant le cycle, revérifiées juste avant chaque achat.
+    if (flattening) { log("  vente avant veille demandée pendant le cycle, aucun achat"); break; }
+    if ((endsAt - Date.now()) / 3.6e6 <= CONFIG.noEntryHoursBeforeEnd) { log("  plus d'entrée (fin de saison proche)"); break; }
+    const vault = await vaultCanPay(c.mint, size, c.priceUsd);
+    if (vault === null) { log(`  ${c.symbol} : coffre AudaceFI illisible (réseau), essai au prochain cycle`); continue; }
+    if (!vault) {
       log(`  ${c.symbol} écarté : le coffre AudaceFI ne peut pas livrer ce jeton (pause de 6 h)`);
       st.cooldowns[c.mint] = now - (CONFIG.reentryCooldownMin - 360) * 60e3; // pause de 6 h
       continue;
     }
     log(`ENTRÉE ${c.symbol} pour ${size} USDC (1 h ${c.h1} %, 6 h ${c.h6} %, 5 min ${c.m5} %, liquidité ${Math.round(c.liquidityUsd)} $)`);
     try {
-      const r = await executeSwap(ctx, { side: "buy", tokenMainnet: c.mint, amount: size, dryRun: !LIVE, refPriceUsd: c.priceUsd, log });
+      const r = await track(executeSwap(ctx, { side: "buy", tokenMainnet: c.mint, amount: size, dryRun: !LIVE, refPriceUsd: c.priceUsd, log }));
       // Prix d'entrée = prix réellement payé (devis AudaceFI), pas le prix du marché vu par GeckoTerminal.
       if (LIVE) st.positions[c.mint] = { entry: r.priceUsd, peak: r.priceUsd, openedAt: now, symbol: c.symbol, entrySource: "audacefi" };
       k++;
@@ -442,6 +436,13 @@ const st = loadState();
 //             (créé par la commande de redémarrage) : il s'arrête alors sans vendre.
 let flattening = false;
 const selling = new Set(); // jetons dont la vente est en cours (cycle et veille ne vendent jamais deux fois le même)
+// Achats en cours (21/12, revue) : une demande de veille attend leur fin avant de lire les soldes, sinon un achat
+// confirmé juste après la lecture restait ouvert pendant la veille alors que le bot écrivait « veille-ok ».
+const inflight = new Set();
+function track(promise) {
+  inflight.add(promise);
+  return promise.finally(() => inflight.delete(promise));
+}
 // Renvoie true seulement si, après les ventes, il ne reste plus rien à vendre (vérifié sur les soldes).
 async function flatten(reason) {
   if (flattening) return false;
@@ -449,6 +450,10 @@ async function flatten(reason) {
   const t0 = Date.now();
   let ok = false;
   try {
+    if (inflight.size) {
+      log(`${reason} : ${inflight.size} achat(s) en cours, attente de leur fin avant de vendre`);
+      await Promise.race([Promise.allSettled([...inflight]), sleep(20000)]);
+    }
     const ctx = await loadContext();
     const usdc = ctx.config.usdcMintMainnet;
     const bal = await holdings(ctx);

@@ -50,6 +50,8 @@ export async function chainOutcome(signature, player) {
   if (st.err) return { state: "failed", error: JSON.stringify(st.err) };
   if (st.confirmationStatus !== "confirmed" && st.confirmationStatus !== "finalized") return { state: "absent" };
   const tx = await conn.getParsedTransaction(signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" }).catch(() => null);
+  // Confirmée mais détail pas encore lisible : on le dit (deltas null) plutôt que de renvoyer des soldes vides.
+  if (!tx?.meta) return { state: "confirmed", deltas: null, slot: st.slot };
   const deltas = {};
   const owner = player.toBase58();
   for (const [list, sign] of [[tx?.meta?.preTokenBalances, -1], [tx?.meta?.postTokenBalances, 1]]) {
@@ -157,7 +159,8 @@ export async function executeSwap(ctx, { side, tokenMainnet, amount, amountRaw, 
   if (side === "buy" && tradesToday() >= maxTrades) throw new SwapRefused(`plafond de ${maxTrades} trades par jour atteint (achats bloqués, ventes permises)`);
   // Un ordre à l'issue inconnue peut avoir eu lieu : pas de nouvel achat tant qu'il n'est pas rapproché.
   if (side === "buy") {
-    const u = uncertainTrades(readTrades(JOURNAL)).filter((t) => Date.now() - Date.parse(t.ts) < 48 * 3.6e6);
+    // Sans limite de durée (21/12, revue) : le blocage tient jusqu'au rapprochement définitif.
+    const u = uncertainTrades(readTrades(JOURNAL));
     if (u.length) throw new SwapRefused(`${u.length} ordre(s) à l'issue inconnue (${u.map((t) => t.token).join(", ")}), achats suspendus : lancer node outils/rapprocher.mjs`);
   }
   if ((await conn.getGenesisHash()) !== DEVNET_GENESIS) throw new SwapRefused("le RPC n'est pas le devnet");
@@ -203,7 +206,7 @@ export async function executeSwap(ctx, { side, tokenMainnet, amount, amountRaw, 
   const signature = bs58.encode(tx.signature);
   // L'intention et la signature sont notées avant toute diffusion : si le bot s'arrête au milieu,
   // l'ordre reste visible comme « pending » et peut être retrouvé sur la chaîne.
-  journal({ ...base, intentId, quoteId: quote.quoteId, priceUsd: e.unitUsd, signature, status: "pending" });
+  journal({ ...base, intentId, quoteId: quote.quoteId, priceUsd: e.unitUsd, amountOutEstimate: e.out, signature, lastValidBlockHeight, status: "pending" });
   await postSignature(intentId, signature);
 
   const outMint = plan.direction === "buy" ? plan.tokenMintDevnet : plan.usdcMintDevnet;
@@ -222,8 +225,10 @@ export async function executeSwap(ctx, { side, tokenMainnet, amount, amountRaw, 
     if (o.state === "confirmed") {
       await postResult(intentId, { status: "confirmed" }).catch(() => {});
       const real = o.deltas?.[outMint];
-      const entry = { ...base, intentId, quoteId: quote.quoteId, priceUsd: e.unitUsd, amountOut: real > 0 ? real : e.out, feeUsdc: e.fee,
-        signature, status: "confirmed", ...(note ? { note } : {}) };
+      const fromChain = Number.isFinite(real) && real > 0;
+      // amountOutSource dit d'où vient la quantité : lue dans la transaction, ou estimée d'après le devis.
+      const entry = { ...base, intentId, quoteId: quote.quoteId, priceUsd: e.unitUsd, amountOut: fromChain ? real : e.out,
+        amountOutSource: fromChain ? "chaine" : "devis", feeUsdc: e.fee, signature, status: "confirmed", ...(note ? { note } : {}) };
       journal(entry);
       log(`CONFIRMÉ ${what}${note ? ` (${note})` : ""} https://explorer.solana.com/tx/${signature}?cluster=devnet`);
       return entry;
@@ -260,7 +265,7 @@ export async function executeSwap(ctx, { side, tokenMainnet, amount, amountRaw, 
     if (r.value.err) return finish({ state: "failed", error: JSON.stringify(r.value.err) });
     // Confirmée : on lit les quantités réelles ; si le RPC ne la montre pas encore, on garde l'estimation du devis.
     const o = await chainOutcome(signature, player).catch(() => null);
-    return finish(o?.state === "confirmed" ? o : { state: "confirmed", deltas: {} });
+    return finish(o?.state === "confirmed" ? o : { state: "confirmed", deltas: null });
   } catch (err) {
     // Le 17/12, « block height exceeded » pour deux ordres qui avaient bien eu lieu : on vérifie avant de conclure.
     log(`  confirmation interrompue (${err.message.split("\n")[0].slice(0, 120)}), vérification sur la chaîne`);

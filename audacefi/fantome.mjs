@@ -1,67 +1,54 @@
 #!/usr/bin/env node
-// Bot fantôme : les mêmes signaux et les mêmes règles que bot.mjs, sur un portefeuille papier.
-// Il ne passe aucun ordre, ne lit aucune clé et ne touche pas au portefeuille réel.
-// Différences voulues avec le bot réel :
-//   - aucune limite d'échanges par jour (le bot réel s'arrête à 10, ventes comprises, engagement AudaceFI) ;
-//   - coûts réels estimés à chaque échange (0,6 % par défaut au lieu des 0,1 % d'AudaceFI) ;
-//   - prise de profit partielle (50 % à +12/+10/+8 % selon la durée), ajoutée le 10/12, sur les deux portefeuilles papier.
-// Deux portefeuilles papier, mêmes signaux, mêmes prix, mêmes cycles :
-//   - le témoin suit les règles du bot réel (2 positions de 15 %), il mesure le bot réel aux coûts réels ;
-//   - le fantôme prend jusqu'à 4 positions de 7,5 % (même exposition totale), il mesure l'effet de la diversification.
+// Portefeuilles papier (« fantôme »), refait le 21/12/2026 après la revue complète de la saison 6.
+// Il ne passe aucun ordre et ne lit aucune clé de portefeuille.
 //
-//   node audacefi/fantome.mjs           en boucle (service audacefi-fantome sur le serveur)
-//   node audacefi/fantome.mjs --once    un seul cycle
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+// Chaque portefeuille suit exactement les règles du vrai bot (lib/regles.mjs, la même source que bot.mjs), avec
+// une seule différence, pour mesurer l'effet de cette différence et rien d'autre :
+//   temoin   règles du bot, sans changement : il doit suivre le vrai bot de près, sinon la mesure est faussée ;
+//   liq2m    liquidité minimale 2 M$ au lieu de 1 M$ ;
+//   h1-25    hausse minimale de +2,5 % sur 1 h au lieu de +2 % ;
+//   veille   garde ses positions pendant la veille du Mac (pas de vente avant veille, achat permis au réveil) ;
+//   hasard   achète au hasard parmi les jetons liquides, sans condition de hausse : dit si choisir les plus fortes
+//            hausses rapporte vraiment quelque chose.
+//
+// Mêmes données et mêmes moments que le vrai bot : le fantôme lit l'instantané du marché que bot.mjs écrit à chaque
+// cycle (journal/marche-dernier.json) et ne fait aucune requête à GeckoTerminal. Prix d'exécution : prix AudaceFI,
+// frais AudaceFI de 0,1 % ; le résultat avec 0,6 % de coûts réels est estimé sur le volume échangé.
+// Différences restantes avec le vrai bot : pas de position SOL de fin de saison, pas d'échec d'ordre.
+//
+//   node fantome.mjs            en boucle (service com.teo.audacefi-fantome sur le Mac)
+//   node fantome.mjs --bilan    tableau des portefeuilles pour la saison en cours, sans rien changer
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ROOT, getState, getAllowlist, getBench } from "./lib/client.mjs";
-import { makeMarket } from "./lib/market.mjs";
-import { updateDay, drawdownFromDayHighPct, losingDayPause } from "./lib/discipline.mjs";
+import { PublicKey } from "@solana/web3.js";
+import { ROOT, api, getBench } from "./lib/client.mjs";
+import { conn } from "./lib/execute.mjs";
+import { deriveAta, deriveBenchPdas } from "./lib/bench.mjs";
+import { makeConfig, isCandidate, isLiquid, exitDecision } from "./lib/regles.mjs";
+import { updateDay, drawdownFromDayHighPct } from "./lib/discipline.mjs";
 
-const num = (k, d) => Number(process.env[k] ?? d);
-// Mêmes réglages que le bot réel (règles du 13/12 pour la saison 6), sauf la taille et le nombre de positions du fantôme.
-const CONFIG = {
-  cycleSec: num("BOT_CYCLE_SEC", 300),
-  // Saison 6 : le fantôme teste la diversification à exposition égale (4 positions de 7,5 %) contre le témoin,
-  // qui suit les règles du bot réel (2 positions de 15 %). En saison 5, 99 positions de 15 % avaient fini à -5,5 %,
-  // surtout par des arrêts journaliers déclenchés par l'exposition plus forte.
-  maxPositions: num("FANTOME_MAX_POSITIONS", 4),
-  fantomePositionPct: num("FANTOME_POSITION_PCT", 0.075),
-  controlMaxPositions: 2,
-  takeProfitSchedule: [{ hours: 6, gain: 0.08 }, { hours: 1, gain: 0.10 }, { hours: 0, gain: 0.12 }],
-  takeProfitFraction: 0.50,
-  positionPct: num("BOT_POSITION_PCT", 0.15),
-  stopLoss: num("BOT_STOP_LOSS", 0.05),
-  trailStart: num("BOT_TRAIL_START", 0.06),
-  trail: num("BOT_TRAIL", 0.04),
-  breakevenAt: num("BOT_BREAKEVEN_AT", 0.04),
-
-  timeStopHours: num("BOT_TIME_STOP_H", 12),
-  timeStopMinGain: num("BOT_TIME_STOP_MIN_GAIN", 0.02),
-  minLiquidityUsd: num("BOT_MIN_LIQ", 1000000),
-  minVolumeH1Usd: num("BOT_MIN_VOL_H1", 25000),
-  minChangeH1: num("BOT_MIN_H1", 2),
-  minChangeH6: num("BOT_MIN_H6", 0),
-  minChangeM5: num("BOT_MIN_M5", -1),
-  reentryCooldownMin: num("BOT_COOLDOWN_MIN", 1440),
-  noEntryHoursBeforeEnd: num("BOT_NO_ENTRY_H", 14),
-  flattenHoursBeforeEnd: num("BOT_FLATTEN_H", 2),
-  dailyHaltPct: num("BOT_DAILY_HALT_PCT", 1.5), // depuis le plus haut du jour, comme le bot réel
-  losingDaysPause: 2,
-  costPerSwap: num("FANTOME_COST", 0.006), // frais de pool + impact + MEV, frais AudaceFI compris
-  startUsdc: num("FANTOME_CAPITAL", 10000),
-  startDelaySec: num("FANTOME_DELAY_SEC", 150), // décalé du bot réel pour ne pas doubler les requêtes en même temps
-};
-if (!(CONFIG.costPerSwap >= 0 && CONFIG.costPerSwap < 1)) throw new Error("FANTOME_COST invalide");
-CONFIG.breakevenLock = 1 / (1 - CONFIG.costPerSwap) ** 2 - 1;
+const BOOKS = [
+  { id: "temoin", label: "témoin (règles du bot)", rules: {}, sleepSell: true },
+  { id: "liq2m", label: "liquidité 2 M$", rules: { minLiquidityUsd: 2e6 }, sleepSell: true },
+  { id: "h1-25", label: "hausse 1 h +2,5 %", rules: { minChangeH1: 2.5 }, sleepSell: true },
+  { id: "veille", label: "garde pendant la veille", rules: {}, sleepSell: false },
+  { id: "hasard", label: "hasard parmi les liquides", rules: {}, sleepSell: true, random: true },
+];
+const FEE = 0.001; // frais AudaceFI par échange
+const REAL_COST = 0.006; // hypothèse centrale de coût réel par échange
+const CAPITAL = 10000;
 const SOL_MAINNET = "So11111111111111111111111111111111111111112";
-const ONCE = process.argv.includes("--once");
 
 const J = join(ROOT, "journal");
 mkdirSync(J, { recursive: true });
-const STATE_FILE = join(J, "fantome-state.json");
-const LOG_FILE = join(J, "fantome.log");
-const TRADES_FILE = join(J, "fantome-trades.jsonl");
+// FANTOME_DIR et FANTOME_SNAP servent aux essais (dossier de travail et instantané à lire).
+const OUT = process.env.FANTOME_DIR ?? J;
+const STATE_FILE = join(OUT, "fantome-state.json");
+const LOG_FILE = join(OUT, "fantome.log");
+const TRADES_FILE = join(OUT, "fantome-trades.jsonl");
+const SNAP_LAST = process.env.FANTOME_SNAP ?? join(J, "marche-dernier.json");
 const BOT_LOG = join(J, "bot.log");
+const DONE_FILE = join(OUT, "fantome-veille-ok");
 
 function log(msg) {
   const line = `${new Date().toISOString()} [FANT] ${msg}`;
@@ -69,192 +56,221 @@ function log(msg) {
   appendFileSync(LOG_FILE, line + "\n");
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const { marketData, audacePrices } = makeMarket(log);
 
-// Valeur du bot réel au même moment, lue dans son journal, pour comparer les deux sur la même période.
-function liveValueNow() {
+// Valeur du vrai bot au plus près d'un instant donné, lue dans son journal.
+function liveValueAt(iso) {
   try {
     const lines = readFileSync(BOT_LOG, "utf8").trim().split("\n");
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const m = lines[i].match(/^(\S+) \[LIVE\] valeur ([\d.]+) USDC/);
-      if (m) return { at: m[1], value: Number(m[2]) };
+    let last = null;
+    for (const l of lines) {
+      const m = l.match(/^(\S+) \[LIVE\] valeur ([\d.]+) USDC/);
+      if (!m) continue;
+      if (iso && m[1] > iso) return last ?? { at: m[1], value: Number(m[2]) };
+      last = { at: m[1], value: Number(m[2]) };
     }
-  } catch {}
-  return null;
+    return last;
+  } catch { return null; }
 }
 
+const newBook = (def, ts) => ({ id: def.id, usdc: CAPITAL, positions: {}, cooldowns: {}, volume: 0, nSwaps: 0, startedAt: ts,
+  day: null, dayStartValue: null, haltedDay: null });
 function loadState() {
   try { return JSON.parse(readFileSync(STATE_FILE, "utf8")); }
-  catch (error) {
-    if (error.code !== "ENOENT") throw error;
-    return {
-      startedAt: new Date().toISOString(), live0: liveValueNow(), usdc: CONFIG.startUsdc,
-      positions: {}, cooldowns: {}, day: null, dayStartValue: null, haltedDay: null, nSwaps: 0, costsPaid: 0,
-    };
-  }
+  catch { return { version: 2, seasonId: null, lastSnapTs: null, books: {}, history: [] }; }
 }
 function saveState(st) {
   writeFileSync(STATE_FILE + ".tmp", JSON.stringify(st, null, 2));
   renameSync(STATE_FILE + ".tmp", STATE_FILE);
 }
 
-function record(st, t, tradesFile) {
-  st.nSwaps += 1;
-  st.costsPaid += t.cost;
-  appendFileSync(tradesFile, JSON.stringify({ ts: new Date().toISOString(), ...t }) + "\n");
+async function audacePrices(mints) {
+  if (!mints.length) return {};
+  try {
+    const r = await api(`/v1/market/prices?mints=${mints.join(",")}`);
+    const out = {};
+    for (const [m, p] of Object.entries(r.prices ?? {})) if (p.status === "priced" && p.priceUsd > 0) out[m] = p.priceUsd;
+    return out;
+  } catch (e) { log(`prix AudaceFI indisponibles (${e.message})`); return {}; }
 }
 
-async function cycle(st) {
-  const [state, allowlist, config] = await Promise.all([getState("degen"), getAllowlist("degen"), getBench()]);
-  const usdcMint = config.usdcMintMainnet;
-  const season = state.season.active;
-  if (!season) { log("pas de saison active"); return; }
-  const now = Date.now();
-  const hoursLeft = (Date.parse(season.endsAt) - now) / 3.6e6;
-
-  const benchMints = new Set(config.mints.map((m) => m.mintMainnet));
-  const universe = allowlist.tokens.filter((t) => t.eligible).map((t) => t.mint)
-    .filter((m) => benchMints.has(m) && m !== usdcMint && m !== SOL_MAINNET);
-  // Un seul instantané de signaux et de cotations pour les deux portefeuilles.
-  const heldMints = [...new Set([...Object.keys(st.positions), ...Object.keys(st.control?.positions ?? {})])];
-  const md = await marketData([...new Set([...universe, ...heldMints])]);
-  const candidates = universe.filter(m => md[m]).map(m => ({ mint: m, ...md[m] }))
-    .filter(c => c.liquidityUsd >= CONFIG.minLiquidityUsd && c.volumeH1 >= CONFIG.minVolumeH1Usd
-      && c.h1 >= CONFIG.minChangeH1 && c.h6 >= CONFIG.minChangeH6 && c.m5 >= CONFIG.minChangeM5)
-    .sort((a, b) => b.h1 - a.h1);
-  const ap = await audacePrices([...new Set([...heldMints, ...candidates.map(c => c.mint)])]);
-  const px = (m) => [ap[m], md[m]?.priceUsd].map(Number).find(p => Number.isFinite(p) && p > 0);
-  const valueOf = book => {
-    let value = book.usdc;
-    for (const [mint, pos] of Object.entries(book.positions)) {
-      if (!px(mint)) return null;
-      value += pos.qty * px(mint);
-    }
-    return value;
-  };
-  if (!st.control && Object.keys(st.positions).length <= 2 && valueOf(st) !== null) {
-    st.control = structuredClone(st);
-    st.comparison = { start: new Date(now).toISOString(), initial: valueOf(st) };
-    st.startedAt = st.comparison.start;
-    st.live0 = null; // repris au premier relevé du bot réel après ce départ
-    for (const id of ["phantom", "control"]) {
-      st.comparison[id] = { value: valueOf(st), peak: valueOf(st), maxDrawdown: 0 };
-    }
+// Le coffre AudaceFI doit pouvoir livrer le jeton, comme pour le vrai bot (sinon le témoin achèterait ce que le bot ne peut pas).
+let bench = null;
+const vaultCache = new Map();
+async function vaultCanPay(mint, usdcIn, priceUsd) {
+  bench ??= await getBench();
+  const m = bench.mints.find((x) => x.mintMainnet === mint);
+  if (!m) return false;
+  if (!vaultCache.has(mint)) {
+    const auth = deriveBenchPdas(new PublicKey(bench.programId)).vaultAuthority;
+    vaultCache.set(mint, conn.getTokenAccountBalance(deriveAta(new PublicKey(m.mintDevnet), auth))
+      .then((b) => Number(b.value.uiAmountString)).catch((e) => (/could not find account|Invalid param/i.test(e.message) ? 0 : null)));
   }
-  if (st.comparison && !st.live0) { const l = liveValueNow(); if (l && l.at >= st.comparison.start) st.live0 = l; }
-  const snapshot = { now, hoursLeft, candidates, px, valueOf, seasonId: season.id };
-  const measure = () => {
-    if (!st.control || [st, st.control].some(book => valueOf(book) === null)) return;
-    for (const [id, book] of [["phantom", st], ["control", st.control]]) {
-      const stats = st.comparison[id];
-      stats.value = valueOf(book);
-      stats.peak = Math.max(stats.peak, stats.value);
-      stats.maxDrawdown = Math.max(stats.maxDrawdown, 1 - stats.value / stats.peak);
-    }
-    st.comparison.asOf = new Date(now).toISOString();
-  };
-  measure();
-  processBook(st, snapshot, CONFIG.maxPositions, CONFIG.fantomePositionPct, log, TRADES_FILE);
-  if (st.control) {
-    processBook(st.control, snapshot, CONFIG.controlMaxPositions, CONFIG.positionPct, message => appendFileSync(join(J, "temoin.log"),
-      new Date(now).toISOString() + " " + message + "\n"), join(J, "temoin-trades.jsonl"));
-    measure();
-  }
+  const qty = await vaultCache.get(mint);
+  return qty === null ? null : qty * priceUsd >= usdcIn * 1.2;
 }
 
-function processBook(st, { now, hoursLeft, candidates, px, valueOf, seasonId }, limit, positionPct, log, tradesFile) {
-  const held = Object.keys(st.positions);
-  const value = valueOf(st);
-  if (value === null) log("valorisation incomplète : " + held.filter(m => !px(m)).map(m => st.positions[m].symbol).join(", "));
-  const day = new Date(now).toISOString().slice(0, 10);
-  if (value !== null && st.day !== day) st.swapsDay = 0;
-  if (value !== null) updateDay(st, { value, day, seasonId });
-  const dayPnlPct = (value / st.dayStartValue - 1) * 100;
-  const ddDayPct = value !== null ? drawdownFromDayHighPct(st, value) : NaN;
-  const perf = (value / CONFIG.startUsdc - 1) * 100;
-  const live = liveValueNow();
-  const livePerf = live && st.live0 ? (live.value / st.live0.value - 1) * 100 : null;
-  if (value !== null) log(`valeur ${value.toFixed(2)} USDC (${perf >= 0 ? "+" : ""}${perf.toFixed(2)} % depuis le départ, bot réel ${livePerf === null ? "?" : (livePerf >= 0 ? "+" : "") + livePerf.toFixed(2) + " %"} sur la même période) | jour ${dayPnlPct.toFixed(2)} % (depuis le plus haut ${ddDayPct.toFixed(2)} %) | échanges aujourd'hui ${st.swapsDay ?? 0}, total ${st.nSwaps} | coûts payés ${st.costsPaid.toFixed(2)} USDC | fin dans ${hoursLeft.toFixed(1)} h`);
+// Hasard reproductible : même instantané et même portefeuille donnent le même tirage.
+function rng(seedText) {
+  let h = 2166136261;
+  for (const ch of seedText) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  return () => { h = Math.imul(h ^ (h >>> 15), 2246822507); h = Math.imul(h ^ (h >>> 13), 3266489909); return ((h ^= h >>> 16) >>> 0) / 2 ** 32; };
+}
 
-  const sell = (m, reason, fraction = 1) => {
-    const pos = st.positions[m];
-    const p = px(m);
-    if (!p) { log(`  pas de prix pour ${pos.symbol}, vente reportée`); return; }
-    const qtySold = pos.qty * fraction;
-    const basisSold = pos.costBasis * fraction;
-    const gross = qtySold * p;
-    const cost = gross * CONFIG.costPerSwap;
-    st.usdc += gross - cost;
-    const pnl = gross - cost - basisSold;
-    log(`SORTIE ${pos.symbol} : ${reason} | reçu ${(gross - cost).toFixed(2)} USDC, résultat du trade ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} USDC`);
-    record(st, { side: "sell", token: pos.symbol, mint: m, priceUsd: p, usdc: gross - cost, cost, pnl, reason, qtySold, basisSold, fraction }, tradesFile);
-    st.swapsDay = (st.swapsDay ?? 0) + 1;
-    if (fraction < 1) {
-      pos.qty -= qtySold;
-      pos.costBasis -= basisSold;
-      pos.takeProfitTaken = true;
+const valueOf = (book, px) => {
+  let v = book.usdc;
+  for (const [m, pos] of Object.entries(book.positions)) { const p = px(m); if (!p) return null; v += pos.qty * p; }
+  return v;
+};
+const record = (book, t) => {
+  book.nSwaps += 1;
+  book.volume += t.usdc;
+  appendFileSync(TRADES_FILE, JSON.stringify({ ts: new Date().toISOString(), book: book.id, ...t }) + "\n");
+};
+function sell(book, m, p, reason, fraction, now, blog) {
+  const pos = book.positions[m];
+  const qty = pos.qty * fraction;
+  const gross = qty * p;
+  const got = gross * (1 - FEE);
+  const basis = pos.costBasis * fraction;
+  book.usdc += got;
+  blog(`SORTIE ${pos.symbol} : ${reason} | reçu ${got.toFixed(2)} USDC, résultat ${got - basis >= 0 ? "+" : ""}${(got - basis).toFixed(2)}`);
+  record(book, { side: "sell", token: pos.symbol, mint: m, priceUsd: p, usdc: got, pnl: got - basis, reason, fraction });
+  if (fraction < 1) { pos.qty -= qty; pos.costBasis -= basis; pos.takeProfitTaken = true; }
+  else { delete book.positions[m]; book.cooldowns[m] = now; }
+}
+
+async function processSnapshot(st, snap) {
+  const now = Date.parse(snap.ts);
+  const hoursLeft = snap.endsAt ? (Date.parse(snap.endsAt) - now) / 3.6e6 : Infinity;
+  // Nouvelle saison : on archive le résultat de chaque portefeuille et on repart de 10 000 USDC, tout en USDC.
+  if (snap.seasonId && st.seasonId !== snap.seasonId) {
+    if (st.seasonId) st.history.push({ seasonId: st.seasonId, endedAt: snap.ts, books: Object.fromEntries(Object.values(st.books).map((b) => [b.id, { usdc: b.usdc, volume: b.volume, nSwaps: b.nSwaps }])) });
+    st.seasonId = snap.seasonId;
+    st.books = {};
+    st.live0 = liveValueAt(snap.ts);
+    log(`saison ${snap.seasonId} : portefeuilles remis à ${CAPITAL} USDC, vrai bot au départ ${st.live0?.value ?? "?"} USDC`);
+  }
+  for (const def of BOOKS) st.books[def.id] ??= newBook(def, snap.ts);
+
+  const tokens = Object.fromEntries(Object.entries(snap.tokens).map(([m, a]) => [m, Object.fromEntries(snap.fields.map((f, i) => [f, a[i]]))]));
+  const universe = snap.universe.filter((m) => tokens[m] && m !== SOL_MAINNET);
+  const held = [...new Set(Object.values(st.books).flatMap((b) => Object.keys(b.positions)))];
+  const ap = await audacePrices([...new Set([...held, ...universe.filter((m) => isLiquid(tokens[m], makeConfig()))])]);
+  const px = (m) => ap[m];
+
+  const lines = [];
+  for (const def of BOOKS) {
+    const book = st.books[def.id];
+    const cfg = makeConfig(def.rules);
+    const blog = (msg) => log(`[${def.id}] ${msg}`);
+    const value = valueOf(book, px);
+    const day = snap.ts.slice(0, 10);
+    if (value !== null) updateDay(book, { value, day, seasonId: snap.seasonId });
+    const dd = value !== null ? drawdownFromDayHighPct(book, value) : NaN;
+
+    if (hoursLeft <= cfg.flattenHoursBeforeEnd) {
+      for (const m of Object.keys(book.positions)) if (px(m)) sell(book, m, px(m), `fin de saison dans ${hoursLeft.toFixed(1)} h`, 1, now, blog);
     } else {
-      delete st.positions[m];
-      st.cooldowns[m] = now;
+      if (value !== null && book.haltedDay !== day && dd <= -cfg.dailyHaltPct) { book.haltedDay = day; blog(`ARRÊT DU JOUR : ${dd.toFixed(2)} %`); }
+      if (book.haltedDay === day) {
+        for (const m of Object.keys(book.positions)) if (px(m)) sell(book, m, px(m), "arrêt journalier", 1, now, blog);
+      } else {
+        for (const m of Object.keys(book.positions)) {
+          const p = px(m);
+          if (!p) continue;
+          const d = exitDecision(book.positions[m], p, now, cfg);
+          if (d.kind !== "garde") sell(book, m, p, d.reason, d.fraction, now, blog);
+        }
+        // Entrées : mêmes conditions que le vrai bot (réveil, fin de saison, places, pause de 24 h, coffre).
+        const skipWake = def.sleepSell && snap.justWoke;
+        const slots = cfg.maxPositions - Object.keys(book.positions).length;
+        if (value !== null && !skipWake && hoursLeft > cfg.noEntryHoursBeforeEnd && slots > 0) {
+          let pool = universe.filter((m) => !book.positions[m] && px(m) && now - (book.cooldowns[m] ?? 0) > cfg.reentryCooldownMin * 60e3)
+            .map((m) => ({ mint: m, ...tokens[m] }));
+          if (def.random) {
+            const r = rng(snap.ts + def.id);
+            // Même moment que les signaux du bot, autre jeton : il n'achète que quand le filtre du bot trouve des
+            // candidats, autant qu'il y en a, mais tirés au hasard parmi tous les jetons liquides.
+            const nSignals = universe.filter((m) => isCandidate(tokens[m], cfg)).length;
+            pool = pool.filter((c) => isLiquid(c, cfg)).map((c) => ({ c, k: r() })).sort((a, b) => a.k - b.k).map((x) => x.c).slice(0, nSignals);
+          } else {
+            pool = pool.filter((c) => isCandidate(c, cfg)).sort((a, b) => b.h1 - a.h1);
+          }
+          let k = 0;
+          for (const c of pool) {
+            if (k >= slots) break;
+            const size = Math.floor(Math.min(value * cfg.positionPct, book.usdc - 1));
+            if (size < 10) break;
+            const p = px(c.mint);
+            const vault = await vaultCanPay(c.mint, size, p);
+            if (vault === null) continue;
+            if (!vault) { book.cooldowns[c.mint] = now - (cfg.reentryCooldownMin - 360) * 60e3; continue; }
+            book.usdc -= size;
+            book.positions[c.mint] = { symbol: c.symbol, qty: (size * (1 - FEE)) / p, entry: p, peak: p, openedAt: now, costBasis: size };
+            blog(`ENTRÉE ${c.symbol} pour ${size} USDC au prix ${p} (1 h ${c.h1} %, 6 h ${c.h6} %, 5 min ${c.m5} %, liquidité ${c.liquidityUsd} $)`);
+            record(book, { side: "buy", token: c.symbol, mint: c.mint, priceUsd: p, usdc: size });
+            k++;
+          }
+        }
+      }
     }
-  };
-
-  if (hoursLeft <= CONFIG.flattenHoursBeforeEnd) {
-    for (const m of held) sell(m, `fin de saison dans ${hoursLeft.toFixed(1)} h`);
-    return;
+    const v = valueOf(book, px);
+    if (v !== null) lines.push(`${def.id} ${v.toFixed(0)}`);
   }
-  if (value !== null && st.haltedDay !== day && ddDayPct <= -CONFIG.dailyHaltPct) { st.haltedDay = day; log(`ARRÊT DU JOUR : ${ddDayPct.toFixed(2)} % depuis le plus haut du jour`); }
-  if (st.haltedDay === day) { for (const m of held) sell(m, "arrêt journalier"); return; }
+  log(`valeurs : ${lines.join(", ")}`);
+}
 
-  for (const m of held) {
-    const pos = st.positions[m];
-    const p = px(m);
-    if (!p) { log(`  pas de prix pour ${pos.symbol}, position gardée`); continue; }
-    pos.peak = Math.max(pos.peak, p);
-    const gain = p / pos.entry - 1;
-    const best = pos.peak / pos.entry - 1;
-    const fromPeak = p / pos.peak - 1;
-    const hours = (now - pos.openedAt) / 3.6e6;
-    const target = CONFIG.takeProfitSchedule.find(tier => hours >= tier.hours)?.gain;
-    if (gain <= -CONFIG.stopLoss) sell(m, `stop de perte (${(gain * 100).toFixed(1)} %)`);
-    else if (best >= CONFIG.trailStart && fromPeak <= -CONFIG.trail) sell(m, `stop suiveur (${(fromPeak * 100).toFixed(1)} % depuis le plus haut, gain ${(gain * 100).toFixed(1)} %)`);
-    else if (best >= CONFIG.breakevenAt && gain <= CONFIG.breakevenLock) sell(m, `stop au prix d'entrée (plus haut ${(best * 100).toFixed(1)} %, gain ${(gain * 100).toFixed(1)} %)`);
-    else if (hours >= CONFIG.timeStopHours && gain < CONFIG.timeStopMinGain) sell(m, `sortie par le temps (${hours.toFixed(1)} h, gain ${(gain * 100).toFixed(1)} %)`);
-    else if (!pos.takeProfitTaken && p >= pos.entry * (1 + target)) {
-      sell(m, `prise de profit partielle (${CONFIG.takeProfitFraction * 100} % vendus, seuil +${Math.round(target * 100)} % après ${hours.toFixed(1)} h, gain du cours ${(gain * 100).toFixed(1)} %)`, CONFIG.takeProfitFraction);
-    }
-    else log(`  garde ${pos.symbol} : ${(gain * 100).toFixed(1)} % depuis l'entrée, ${(fromPeak * 100).toFixed(1)} % depuis le plus haut`);
-  }
+// Vente avant la veille du Mac, pour les portefeuilles qui suivent cette règle (signal USR1 de outils/avant-veille.sh).
+let busy = Promise.resolve();
+async function sleepSell(st) {
+  const books = BOOKS.filter((d) => d.sleepSell).map((d) => st.books[d.id]).filter(Boolean);
+  const mints = [...new Set(books.flatMap((b) => Object.keys(b.positions)))];
+  const ap = await audacePrices(mints);
+  const now = Date.now();
+  for (const b of books) for (const m of Object.keys(b.positions)) if (ap[m]) sell(b, m, ap[m], "mise en veille du Mac", 1, now, (msg) => log(`[${b.id}] ${msg}`));
+  saveState(st);
+}
 
-  if (hoursLeft <= CONFIG.noEntryHoursBeforeEnd) { log("  plus d'entrée (fin de saison proche)"); return; }
-  if (value === null) return;
-  if (losingDayPause(st, day, seasonId, CONFIG.losingDaysPause)) { log("  pause du jour : deux jours perdants de suite, aucune entrée"); return; }
-  const slots = limit - Object.keys(st.positions).length;
-  if (slots <= 0) return;
-  const entries = candidates.filter(c => !st.positions[c.mint] && px(c.mint)
-    && now - (st.cooldowns[c.mint] ?? 0) > CONFIG.reentryCooldownMin * 60e3).slice(0, slots);
-  if (!entries.length) { log("  candidats : aucun"); return; }
-  for (const c of entries) {
-    const size = Math.floor(Math.min(value * positionPct, st.usdc - 1)); // comme le bot réel : valeur du début de cycle
-    if (size < 10) { log("  pas assez d'USDC pour entrer"); break; }
-    const p = px(c.mint);
-    const cost = size * CONFIG.costPerSwap;
-    const qty = (size - cost) / p;
-    st.usdc -= size;
-    st.positions[c.mint] = { symbol: c.symbol, qty, entry: p, peak: p, openedAt: now, costBasis: size };
-    st.swapsDay = (st.swapsDay ?? 0) + 1;
-    log(`ENTRÉE ${c.symbol} pour ${size} USDC au prix ${p} (1 h ${c.h1} %, 6 h ${c.h6} %, 5 min ${c.m5} %, liquidité ${Math.round(c.liquidityUsd)} $)`);
-    record(st, { side: "buy", token: c.symbol, mint: c.mint, priceUsd: p, usdc: size, cost }, tradesFile);
+function bilan(st) {
+  const live = liveValueAt(null);
+  const livePerf = st.live0 && live ? (live.value / st.live0.value - 1) * 100 : null;
+  console.log(`Saison ${st.seasonId ?? "?"}, portefeuilles papier partis de ${CAPITAL} USDC le ${Object.values(st.books)[0]?.startedAt?.slice(0, 16) ?? "?"} UTC`);
+  console.log(`Vrai bot sur la même période : ${livePerf === null ? "?" : (livePerf >= 0 ? "+" : "") + livePerf.toFixed(2) + " %"}`);
+  console.log("portefeuille                 valeur*   AudaceFI   à 0,6 %   échanges   positions ouvertes");
+  for (const d of BOOKS) {
+    const b = st.books[d.id];
+    if (!b) continue;
+    const v = b.usdc + Object.values(b.positions).reduce((s, p) => s + p.costBasis, 0);
+    const r = (v / CAPITAL - 1) * 100;
+    const rr = ((v - b.volume * (REAL_COST - FEE)) / CAPITAL - 1) * 100;
+    const f = (x) => ((x >= 0 ? "+" : "") + x.toFixed(2) + " %").padStart(9);
+    console.log(`${d.label.padEnd(28)} ${v.toFixed(0).padStart(7)}  ${f(r)}  ${f(rr)}  ${String(b.nSwaps).padStart(8)}   ${Object.values(b.positions).map((p) => p.symbol).join(", ") || "-"}`);
   }
+  console.log("* positions ouvertes comptées à leur prix d'achat");
 }
 
 const st = loadState();
-log(`Démarrage du fantôme (portefeuille papier, aucun ordre) | ${JSON.stringify(CONFIG)} | départ ${st.startedAt}, bot réel au départ ${st.live0 ? st.live0.value + " USDC" : "?"}`);
-if (!ONCE && CONFIG.startDelaySec > 0) await sleep(CONFIG.startDelaySec * 1000);
+if (st.version !== 2) { log("ancien état du fantôme (avant le 21/12) remplacé"); Object.assign(st, { version: 2, seasonId: null, lastSnapTs: null, books: {}, history: [] }); }
+if (process.argv.includes("--bilan")) { bilan(st); process.exit(0); }
+
+log(`Démarrage du fantôme (papier, aucun ordre) | portefeuilles : ${BOOKS.map((b) => `${b.id} = ${b.label}`).join(" ; ")} | règles de base ${JSON.stringify(makeConfig())}`);
+process.on("SIGUSR1", () => {
+  busy = busy.then(() => sleepSell(st)).catch((e) => log(`ERREUR vente avant veille : ${e.message}`))
+    .finally(() => writeFileSync(DONE_FILE, new Date().toISOString()));
+});
 for (;;) {
-  try { await cycle(st); }
-  catch (e) { log(`ERREUR de cycle : ${e.message}`); }
-  saveState(st);
-  if (ONCE) break;
-  await sleep(CONFIG.cycleSec * 1000);
+  try {
+    if (existsSync(SNAP_LAST)) {
+      const snap = JSON.parse(readFileSync(SNAP_LAST, "utf8"));
+      if (snap.ts !== st.lastSnapTs) {
+        st.lastSnapTs = snap.ts;
+        vaultCache.clear();
+        busy = busy.then(() => processSnapshot(st, snap)).catch((e) => log(`ERREUR de cycle : ${e.message}`));
+        await busy;
+        saveState(st);
+      }
+    }
+  } catch (e) { log(`ERREUR : ${e.message}`); }
+  if (process.argv.includes("--once")) break;
+  await sleep(20000);
 }

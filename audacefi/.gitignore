@@ -20,3 +20,9 @@ journal/bot-state-simulation.json.bak
 journal/bot-state-simulation.json.tmp
 journal/alertes.log
 journal/veille-echec
+journal/marche.jsonl
+journal/marche-dernier.json
+journal/marche-simulation.jsonl
+journal/marche-dernier-simulation.json
+journal/fantome-veille-ok
+journal/rapports/

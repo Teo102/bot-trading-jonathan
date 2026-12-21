@@ -59,9 +59,9 @@ const { closed: fermes, open: ouverts } = positionsFromTrades(T);
 const entrees = [], sorties = [], gardes = {};
 for (const l of L) {
   const ts = l.slice(0, 24); let m;
-  if ((m = l.match(/ENTRÉE (\S+) pour [\d.]+ USDC \(1 h (-?[\d.]+) %, 6 h (-?[\d.]+) %, 5 min (-?[\d.]+) %, liquidité (\d+)/))) entrees.push({ ts, sym: m[1], h1: +m[2], h6: +m[3], m5: +m[4], liq: +m[5] });
-  if ((m = l.match(/SORTIE (\S+) : (.*)/))) sorties.push({ ts, sym: m[1], why: m[2] });
-  if ((m = l.match(/garde (\S+) : (-?[\d.]+) % depuis l'entrée/))) (gardes[m[1]] ??= []).push([ts, +m[2]]);
+  if ((m = l.match(/ENTRÉE (\S+)\s+pour [\d.]+ USDC \(1 h (-?[\d.]+) %, 6 h (-?[\d.]+) %, 5 min (-?[\d.]+) %, liquidité (\d+)/))) entrees.push({ ts, sym: m[1], h1: +m[2], h6: +m[3], m5: +m[4], liq: +m[5] });
+  if ((m = l.match(/SORTIE (\S+)\s+:\s+(.*)/))) sorties.push({ ts, sym: m[1], why: m[2] });
+  if ((m = l.match(/garde (\S+)\s+:\s+(-?[\d.]+) % depuis l'entrée/))) (gardes[m[1]] ??= []).push([ts, +m[2]]);
 }
 const genre = (w = "") => /veille|arrêt du Mac/.test(w) ? "vente avant veille" : /stop de perte/.test(w) ? "stop -5 %" : /suiveur/.test(w) ? "stop suiveur" : /prix d'entrée/.test(w) ? "stop au prix d'entrée"
   : /temps/.test(w) ? "sortie à 12 h" : /fin de saison/.test(w) ? "fin de saison" : /arrêt/.test(w) ? "arrêt du jour" : "autre";
