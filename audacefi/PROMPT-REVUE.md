@@ -1,6 +1,6 @@
 # Prompt de revue complète du bot AudaceFI
 
-À coller dans une autre IA avec le zip `audacefi-revue-2026-12-21.zip` en pièce jointe.
+À coller dans une autre IA qui a accès au Mac. Le bot est dans `/Users/teobrondel/Bot Trading Jonathan/audacefi`.
 
 ---
 
@@ -28,11 +28,13 @@ La saison 6 (14 au 19/12) a fini à environ +3,2 % sur AudaceFI (10 146,27 USDC 
 
 La saison 7 a commencé le 21/12 à 10:00 UTC avec la version actuelle.
 
-## Ce que contient le zip
+## Où sont les fichiers
 
-Le code complet du bot (`bot.mjs`, `lib/`, `analyse.mjs`, `bilan.mjs`, `fantome.mjs`, `outils/`), sans aucune clé. `CHANGEMENTS.md` donne chaque changement de règle avec sa date et sa raison, et c'est important pour savoir quelle version a fait quel trade. `SUIVI-SAISONS.md` donne les résultats par saison. Le dossier `donnees/` contient `bot.log` (chaque cycle depuis le 16/12, avec la valeur du compte, les candidats, les positions gardées, les entrées et sorties et leurs raisons), `trades.jsonl` (chaque ordre avec son prix, ses quantités et son statut), et deux rapports déjà calculés, `analyse-saison6.md` et `bilan-saison6.txt`.
+Tout est dans `/Users/teobrondel/Bot Trading Jonathan/audacefi`. Le code du bot est `bot.mjs`, avec `lib/`, `analyse.mjs`, `bilan.mjs`, `fantome.mjs` et `outils/`. `CHANGEMENTS.md` donne chaque changement de règle avec sa date et sa raison, et c'est important pour savoir quelle version a fait quel trade. `SUIVI-SAISONS.md` donne les résultats par saison. Les données sont dans `journal/` : `bot.log` (chaque cycle depuis le 16/12, avec la valeur du compte, les candidats, les positions gardées, les entrées et sorties et leurs raisons), `trades.jsonl` (chaque ordre avec son prix, ses quantités et son statut), et deux rapports déjà calculés dans `journal/rapports/`, `analyse-saison6.md` et `bilan-saison6.txt`.
 
-Les scripts `analyse.mjs` et `bilan.mjs` ont besoin d'une clé d'API AudaceFI pour tourner, c'est pourquoi les rapports sont fournis déjà calculés. `lib/trades.mjs` se lit sans clé et reconstitue les positions à partir de `trades.jsonl` (une position n'est fermée qu'une fois toute la quantité revendue, et les lignes « confirmed » avec un champ `reconciles` remplacent des ordres d'abord notés en échec). Dans `trades.jsonl`, pour un achat `amountIn` est en USDC et `amountOut` en jetons, et c'est l'inverse pour une vente.
+Le bot tourne en ce moment en réel sur ce Mac (saison 7) et écrit dans ces mêmes fichiers. Tu ne dois ni l'arrêter, ni le redémarrer, ni lancer `node bot.mjs --live`, ni modifier `journal/bot-state.json`. Tu ne lis jamais le fichier `.env` ni le dossier `../secrets/`. Pour essayer une idée, travaille sur une copie des journaux ou utilise `node bot.mjs --once` sans `--live`, qui ne passe aucun ordre.
+
+Les scripts `analyse.mjs` et `bilan.mjs` lisent la clé eux-mêmes et peuvent être relancés (`node analyse.mjs --depuis 2026-12-14T10:00 --jusqua 2026-12-19T10:00`), ils ne passent aucun ordre. `lib/trades.mjs` se lit sans clé et reconstitue les positions à partir de `trades.jsonl` (une position n'est fermée qu'une fois toute la quantité revendue, et les lignes « confirmed » avec un champ `reconciles` remplacent des ordres d'abord notés en échec). Dans `trades.jsonl`, pour un achat `amountIn` est en USDC et `amountOut` en jetons, et c'est l'inverse pour une vente.
 
 ## Ce que je te demande
 
