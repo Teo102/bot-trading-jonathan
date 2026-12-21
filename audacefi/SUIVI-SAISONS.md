@@ -8,7 +8,7 @@ But : voir, saison après saison, si les gains tiennent une fois les coûts rée
 |---|---|---|---|---|---|
 | 5 (07–12/12) | réglages de la saison 5 | -1,70 % (-170 USDC) | -4,5 % (-453) | 19 | 9 |
 | 5 rejouée | règles du 18/12 sur les mêmes entrées | +1,4 % (+138) | -1,2 % (-115) | 16 | 10 |
-| 6 (14–19/12), au 18/12 08:40 UTC | règles du 13 au 17/12, bot sur le Mac dès le 16/12 | +1,90 % (+187) | environ -0,5 % (-45) | 15 environ | 10 environ |
+| 6 (14–19/12), finale | règles du 13 au 18/12, bot sur le Mac dès le 16/12 | +3,2 % (10 146,27 contre 9 830,31) | environ 0 % (-0,09 % sur la partie journalisée, 0,6 % par échange) | 18 (journalisés) | 14 |
 
 ## Rejeu de la saison 5 (18/12)
 

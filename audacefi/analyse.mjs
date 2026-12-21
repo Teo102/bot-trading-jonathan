@@ -63,7 +63,7 @@ for (const l of L) {
   if ((m = l.match(/SORTIE (\S+) : (.*)/))) sorties.push({ ts, sym: m[1], why: m[2] });
   if ((m = l.match(/garde (\S+) : (-?[\d.]+) % depuis l'entrée/))) (gardes[m[1]] ??= []).push([ts, +m[2]]);
 }
-const genre = (w = "") => /stop de perte/.test(w) ? "stop -5 %" : /suiveur/.test(w) ? "stop suiveur" : /prix d'entrée/.test(w) ? "stop au prix d'entrée"
+const genre = (w = "") => /veille|arrêt du Mac/.test(w) ? "vente avant veille" : /stop de perte/.test(w) ? "stop -5 %" : /suiveur/.test(w) ? "stop suiveur" : /prix d'entrée/.test(w) ? "stop au prix d'entrée"
   : /temps/.test(w) ? "sortie à 12 h" : /fin de saison/.test(w) ? "fin de saison" : /arrêt/.test(w) ? "arrêt du jour" : "autre";
 const lignes = fermes.filter((f) => f.token !== "SOL" || f.cost > 50).map((f) => {
   const sym = f.token.trim();
