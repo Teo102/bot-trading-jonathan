@@ -13,7 +13,7 @@
 //
 // Mêmes données et mêmes moments que le vrai bot : le fantôme lit l'instantané du marché que bot.mjs écrit à chaque
 // cycle (journal/marche-dernier.json) et ne fait aucune requête à GeckoTerminal. Prix d'exécution : prix AudaceFI,
-// frais AudaceFI de 0,1 % ; le résultat avec 0,6 % de coûts réels est estimé sur le volume échangé.
+// frais AudaceFI de 0,1 % ; le résultat avec les coûts réels (REAL_COST, lib/trades.mjs) est estimé sur le volume échangé.
 // Différences restantes avec le vrai bot : pas de position SOL de fin de saison, pas d'échec d'ordre.
 //
 //   node fantome.mjs            en boucle (service com.teo.audacefi-fantome sur le Mac)
@@ -26,6 +26,7 @@ import { conn } from "./lib/execute.mjs";
 import { deriveAta, deriveBenchPdas } from "./lib/bench.mjs";
 import { makeConfig, isCandidate, isLiquid, exitDecision } from "./lib/regles.mjs";
 import { updateDay, drawdownFromDayHighPct } from "./lib/discipline.mjs";
+import { REAL_COST, REAL_COST_TXT } from "./lib/trades.mjs";
 
 const BOOKS = [
   { id: "temoin", label: "témoin (règles du bot)", rules: {}, sleepSell: true },
@@ -35,7 +36,6 @@ const BOOKS = [
   { id: "hasard", label: "hasard parmi les liquides", rules: {}, sleepSell: true, random: true },
 ];
 const FEE = 0.001; // frais AudaceFI par échange
-const REAL_COST = 0.006; // hypothèse centrale de coût réel par échange
 const CAPITAL = 10000;
 const SOL_MAINNET = "So11111111111111111111111111111111111111112";
 
@@ -236,7 +236,7 @@ function bilan(st) {
   const livePerf = st.live0 && live ? (live.value / st.live0.value - 1) * 100 : null;
   console.log(`Saison ${st.seasonId ?? "?"}, portefeuilles papier partis de ${CAPITAL} USDC le ${Object.values(st.books)[0]?.startedAt?.slice(0, 16) ?? "?"} UTC`);
   console.log(`Vrai bot sur la même période : ${livePerf === null ? "?" : (livePerf >= 0 ? "+" : "") + livePerf.toFixed(2) + " %"}`);
-  console.log("portefeuille                 valeur*   AudaceFI   à 0,6 %   échanges   positions ouvertes");
+  console.log(`portefeuille                 valeur*   AudaceFI  à ${REAL_COST_TXT}   échanges   positions ouvertes`);
   for (const d of BOOKS) {
     const b = st.books[d.id];
     if (!b) continue;

@@ -6,16 +6,16 @@
 //
 // AudaceFI exécute au prix indicatif de Jupiter avec 0,10 % de frais. Sur le vrai réseau, un échange
 // de memecoin coûte en plus les frais de la pool, l'impact sur le prix et les robots (MEV).
-// Trois hypothèses de coût total par échange, frais AudaceFI compris : 0,4 %, 0,6 % et 1,0 %.
+// Trois hypothèses de coût total par échange, frais AudaceFI compris : 0,3 % (mesuré), 0,45 % et 0,6 %.
 import { readFileSync } from "node:fs";
 import { api } from "./lib/client.mjs";
 import { TOKEN_PROGRAM_ID } from "./lib/bench.mjs";
 import { conn, loadContext, JOURNAL } from "./lib/execute.mjs";
-import { readTrades, confirmedTrades, positionsFromTrades } from "./lib/trades.mjs";
+import { readTrades, confirmedTrades, positionsFromTrades, REAL_COST, REAL_COST_TXT } from "./lib/trades.mjs";
 
 let CAPITAL_DEPART = Number(process.env.BILAN_CAPITAL ?? 10000);
 const FRAIS_AUDACEFI = 0.001;
-const SCENARIOS = [["optimiste", 0.004], ["central", 0.006], ["pessimiste", 0.01]];
+const SCENARIOS = [["optimiste", 0.003], ["central", REAL_COST], ["pessimiste", 0.006]];
 
 const ctx = await loadContext();
 const usdc = ctx.config.usdcMintMainnet;
@@ -73,17 +73,17 @@ console.log("");
 console.log(`Résultat AudaceFI           ${usd(pnl).padStart(16)}  ${pct(pnl)}`);
 for (const [nom, cout] of SCENARIOS) {
   const extra = volume * (cout - FRAIS_AUDACEFI);
-  console.log(`Coûts réels ${nom.padEnd(10)} (${(cout * 100).toFixed(1)} %) ${usd(pnl - extra).padStart(14)}  ${pct(pnl - extra)}   coût en plus ${extra.toFixed(2)} USDC`);
+  console.log(`Coûts réels ${nom.padEnd(10)} (${(cout * 100).toFixed(2)} %) ${usd(pnl - extra).padStart(14)}  ${pct(pnl - extra)}   coût en plus ${extra.toFixed(2)} USDC`);
 }
 console.log("");
 console.log(`Trades fermés : ${fermes.length}`);
 for (const f of fermes) {
   const brut = f.vente - f.achat;
-  const reel = brut - (f.achat + f.vente) * (0.006 - FRAIS_AUDACEFI);
+  const reel = brut - (f.achat + f.vente) * (REAL_COST - FRAIS_AUDACEFI);
   console.log(`  ${f.ts.slice(5, 16)} ${f.token.padEnd(11)} AudaceFI ${usd(brut).padStart(14)}   coûts réels (central) ${usd(reel).padStart(14)}`);
 }
 const gagnants = fermes.filter((f) => f.vente > f.achat).length;
-if (fermes.length) console.log(`  gagnants ${gagnants}/${fermes.length} chez AudaceFI, ${fermes.filter((f) => f.vente - f.achat - (f.achat + f.vente) * 0.005 > 0).length}/${fermes.length} avec les coûts réels (central)`);
+if (fermes.length) console.log(`  gagnants ${gagnants}/${fermes.length} chez AudaceFI, ${fermes.filter((f) => f.vente - f.achat - (f.achat + f.vente) * (REAL_COST - FRAIS_AUDACEFI) > 0).length}/${fermes.length} avec les coûts réels (central)`);
 
 // ---------- comparaison avec le bot fantôme (portefeuille papier, sans limite d'échanges, coûts réels) ----------
 let fant = null;
@@ -97,17 +97,17 @@ if (fant?.live0) {
   }
   const valF = fant.usdc + mintsF.reduce((s, m) => s + fant.positions[m].qty * (prixF[m] ?? fant.positions[m].entry), 0);
   const capF = 10000;
-  // Bot réel sur la même période : variation de valeur, puis la même chose avec 0,6 % par échange.
+  // Bot réel sur la même période : variation de valeur, puis la même chose avec le coût réel central.
   const depuis = trades.filter((t) => t.ts >= fant.startedAt);
   const volDepuis = depuis.reduce((s, t) => s + (t.side === "buy" ? t.amountIn : (t.amountOut ?? 0)), 0);
   const reelAfi = valeur - fant.live0.value;
-  const reelCouts = reelAfi - volDepuis * (0.006 - FRAIS_AUDACEFI);
+  const reelCouts = reelAfi - volDepuis * (REAL_COST - FRAIS_AUDACEFI);
   const p0 = (x, base) => `${x >= 0 ? "+" : ""}${((x / base) * 100).toFixed(2)} %`;
   const h = (Date.now() - Date.parse(fant.startedAt)) / 3.6e6;
   console.log("");
   console.log(`Fantôme depuis le ${fant.startedAt.slice(5, 16).replace("T", " ")} UTC (${h.toFixed(1)} h), même période pour les trois lignes`);
   console.log(`  Bot réel, résultat AudaceFI          ${usd(reelAfi).padStart(14)}  ${p0(reelAfi, fant.live0.value)}   ${depuis.length} échanges`);
-  console.log(`  Bot réel, coûts réels (0,6 %)        ${usd(reelCouts).padStart(14)}  ${p0(reelCouts, fant.live0.value)}`);
+  console.log(`  Bot réel, coûts réels (${REAL_COST_TXT})       ${usd(reelCouts).padStart(14)}  ${p0(reelCouts, fant.live0.value)}`);
   console.log(`  Fantôme 4 × 7,5 %, coûts réels        ${usd(valF - capF).padStart(14)}  ${p0(valF - capF, capF)}   ${fant.nSwaps} échanges, ${fant.costsPaid.toFixed(2)} USDC de coûts`);
 }
 

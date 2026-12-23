@@ -60,3 +60,8 @@ export function positionsFromTrades(trades) {
 
 // Volume échangé en USDC (achats : USDC dépensés, ventes : USDC reçus).
 export const volumeUsd = (trades) => trades.reduce((s, t) => s + (t.side === "buy" ? t.amountIn : t.amountOut ?? 0), 0);
+
+// Coût réel par échange, hypothèse commune à analyse, bilan et fantôme (23/12). Mesuré à 0,30 % en moyenne pondérée
+// avec outils/mesurer-couts.mjs (devis Jupiter, 1 500 USDC), plus une marge pour le glissement. Avant : 0,6 %.
+export const REAL_COST = 0.0045;
+export const REAL_COST_TXT = `${(REAL_COST * 100).toFixed(2).replace(".", ",")} %`;

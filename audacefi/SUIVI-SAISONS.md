@@ -26,3 +26,7 @@ Limites : ACT fait à lui seul 233 des 308 USDC gagnés ; sans lui, la saison 5 
 1. Résultat AudaceFI et résultat aux coûts réels (volume × 0,5 % de plus).
 2. Rejouer la saison précédente avec les règles du moment, pour voir si une règle ne tient que grâce à un seul trade.
 3. Les règles qui coûtent : vente partielle sur les gros gagnants (ANTFUN -32), stop au prix d'entrée jamais armé entre +2 et +4 % (Fartcoin le 17/12, -84).
+
+## Hypothèse de coût réel revue (23/12)
+
+Les lignes ci-dessus utilisent 0,6 % par échange, une estimation jamais mesurée. Mesure du 23/12 à 08:34 UTC avec `outils/mesurer-couts.mjs` (aller-retour de 1 500 USDC en devis Jupiter, 18 jetons tradés) : 0,30 % par échange en moyenne pondérée par notre volume, de 0 % (cbBTC, WBTC) à 0,5 % (neet, GRIFFAIN, KMNO). C'est un minimum : le glissement et les robots ne sont pas compris, et la mesure est prise à un moment calme. Hypothèse retenue ensuite : 0,45 % (`REAL_COST` dans `lib/trades.mjs`), scénarios à 0,3 % et 0,6 %.

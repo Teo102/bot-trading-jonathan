@@ -11,13 +11,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ROOT, api } from "./lib/client.mjs";
-import { readTrades, confirmedTrades, positionsFromTrades, uncertainTrades } from "./lib/trades.mjs";
+import { readTrades, confirmedTrades, positionsFromTrades, uncertainTrades, REAL_COST, REAL_COST_TXT } from "./lib/trades.mjs";
 
 const args = process.argv.slice(2);
 const opt = (k) => (args.includes(k) ? args[args.indexOf(k) + 1] : undefined);
 const DIR = join(ROOT, opt("--dir") ?? "journal");
 const ECRIRE = args.includes("--ecrire");
-const COUT_REEL = 0.006, FRAIS_AFI = 0.001;
+const COUT_REEL = REAL_COST, FRAIS_AFI = 0.001;
 
 // Fichiers : le bot réel écrit bot.log et trades.jsonl dans journal/ ; une archive peut avoir trades-reel.jsonl.
 const lire = (f) => { const p = join(DIR, f); return existsSync(p) ? readFileSync(p, "utf8") : ""; };
@@ -103,7 +103,7 @@ p(`Période : depuis ${DEPUIS || "le début"}${saison ? ` (saison ${saison.numbe
 if (v0) {
   const volume = T.reduce((s, t) => s + (t.side === "buy" ? t.amountIn : t.amountOut ?? 0), 0);
   const reelTotal = vN - v0 - volume * (COUT_REEL - FRAIS_AFI);
-  p(`Valeur ${v0.toFixed(2)} → ${vN.toFixed(2)} USDC, soit ${pc((vN / v0 - 1) * 100)} chez AudaceFI et ${pc((reelTotal / v0) * 100)} avec 0,6 % de coûts réels par échange.`);
+  p(`Valeur ${v0.toFixed(2)} → ${vN.toFixed(2)} USDC, soit ${pc((vN / v0 - 1) * 100)} chez AudaceFI et ${pc((reelTotal / v0) * 100)} avec ${REAL_COST_TXT} de coûts réels par échange.`);
   p(`Plus forte baisse depuis un sommet ${pc(mdd * 100)}. ${T.length} échanges, volume ${volume.toFixed(0)} USDC (${(volume / v0).toFixed(1)} fois le capital). Exposition moyenne ${(vals.reduce((s, x) => s + x.expo, 0) / vals.length).toFixed(1)} %.`);
 }
 if (classement?.fullLeaderboard) {
@@ -173,7 +173,7 @@ if (fState?.comparison) {
     p(`    résultat des ventes par raison : ${Object.entries(parRaison).map(([k, v]) => `${k} ${usd(v)}`).join(", ") || "aucune vente"}`);
   };
   p();
-  p(`## Fantôme et témoin (papier, 0,6 % de coûts par échange, depuis ${c.start.slice(0, 16).replace("T", " ")} UTC, dernier relevé ${(c.asOf ?? "?").slice(11, 16)} UTC)`);
+  p(`## Fantôme et témoin (papier, ${REAL_COST_TXT} de coûts par échange, depuis ${c.start.slice(0, 16).replace("T", " ")} UTC, dernier relevé ${(c.asOf ?? "?").slice(11, 16)} UTC)`);
   livre("Témoin, 2 positions de 15 %", "temoin-trades.jsonl", c.control, fState.control);
   livre("Fantôme, 4 positions de 7,5 %", "fantome-trades.jsonl", c.phantom, fState);
   const live0 = fState.live0;
