@@ -15,7 +15,7 @@ import { readTrades, confirmedTrades, positionsFromTrades, REAL_COST, REAL_COST_
 
 let CAPITAL_DEPART = Number(process.env.BILAN_CAPITAL ?? 10000);
 const FRAIS_AUDACEFI = 0.001;
-const SCENARIOS = [["optimiste", 0.003], ["central", REAL_COST], ["pessimiste", 0.006]];
+const SCENARIOS = [["central", REAL_COST], ["prudent", 0.0045], ["pessimiste", 0.006]];
 
 const ctx = await loadContext();
 const usdc = ctx.config.usdcMintMainnet;

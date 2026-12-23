@@ -62,6 +62,6 @@ export function positionsFromTrades(trades) {
 export const volumeUsd = (trades) => trades.reduce((s, t) => s + (t.side === "buy" ? t.amountIn : t.amountOut ?? 0), 0);
 
 // Coût réel par échange, hypothèse commune à analyse, bilan et fantôme (23/12). Mesuré à 0,30 % en moyenne pondérée
-// avec outils/mesurer-couts.mjs (devis Jupiter, 1 500 USDC), plus une marge pour le glissement. Avant : 0,6 %.
-export const REAL_COST = 0.0045;
+// avec outils/mesurer-couts.mjs (devis Jupiter, 1 500 USDC), valeur retenue telle quelle (décision de Téo). Glissement et robots non compris. Avant : 0,6 %.
+export const REAL_COST = 0.003;
 export const REAL_COST_TXT = `${(REAL_COST * 100).toFixed(2).replace(".", ",")} %`;
