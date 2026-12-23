@@ -8,6 +8,7 @@
 //   liq2m    liquidité minimale 2 M$ au lieu de 1 M$ ;
 //   h1-25    hausse minimale de +2,5 % sur 1 h au lieu de +2 % ;
 //   veille   garde ses positions pendant la veille du Mac (pas de vente avant veille, achat permis au réveil) ;
+//   sanspic  pas d'achat après une hausse de plus de 1 % en 5 min (ajouté le 23/12, commence avec la saison 8) ;
 //   hasard   achète au hasard parmi les jetons liquides, sans condition de hausse : dit si choisir les plus fortes
 //            hausses rapporte vraiment quelque chose.
 //
@@ -33,6 +34,7 @@ const BOOKS = [
   { id: "liq2m", label: "liquidité 2 M$", rules: { minLiquidityUsd: 2e6 }, sleepSell: true },
   { id: "h1-25", label: "hausse 1 h +2,5 %", rules: { minChangeH1: 2.5 }, sleepSell: true },
   { id: "veille", label: "garde pendant la veille", rules: {}, sleepSell: false },
+  { id: "sanspic", label: "pas de pic sur 5 min", rules: { maxChangeM5: 1 }, sleepSell: true },
   { id: "hasard", label: "hasard parmi les liquides", rules: {}, sleepSell: true, random: true },
 ];
 const FEE = 0.001; // frais AudaceFI par échange
@@ -150,7 +152,8 @@ async function processSnapshot(st, snap) {
     st.live0 = liveValueAt(snap.ts);
     log(`saison ${snap.seasonId} : portefeuilles remis à ${CAPITAL} USDC, vrai bot au départ ${st.live0?.value ?? "?"} USDC`);
   }
-  for (const def of BOOKS) st.books[def.id] ??= newBook(def, snap.ts);
+  // Tous les portefeuilles partent ensemble : une variante ajoutée en cours de saison attend la saison suivante.
+  if (!Object.keys(st.books).length) for (const def of BOOKS) st.books[def.id] = newBook(def, snap.ts);
 
   const tokens = Object.fromEntries(Object.entries(snap.tokens).map(([m, a]) => [m, Object.fromEntries(snap.fields.map((f, i) => [f, a[i]]))]));
   const universe = snap.universe.filter((m) => tokens[m] && m !== SOL_MAINNET);
@@ -161,6 +164,7 @@ async function processSnapshot(st, snap) {
   const lines = [];
   for (const def of BOOKS) {
     const book = st.books[def.id];
+    if (!book) continue;
     const cfg = makeConfig(def.rules);
     const blog = (msg) => log(`[${def.id}] ${msg}`);
     const value = valueOf(book, px);

@@ -351,7 +351,7 @@ async function cycle(st) {
   if (!marketOk) return;
   const unknownEntry = held.filter((m) => st.positions[m]?.entryUnknown);
   if (unknownEntry.length) { log(`  position au prix d'entrée inconnu (${unknownEntry.map(sym).join(", ")}) : aucune entrée`); return; }
-  if (flattening) { log("  vente avant veille ou arrêt en cours, aucune entrée"); return; }
+  if (flattening || stopping) { log("  vente avant veille ou arrêt en cours, aucune entrée"); return; }
   if (justWoke) { log(`  réveil après ${gapMin.toFixed(0)} min de sommeil du Mac : pas d'achat à ce cycle (réveil de nuit possible)`); return; }
   if (pauseDay) { log("  pause du jour : deux jours perdants de suite (réglage du bot), aucune entrée"); return; }
   const open = Object.keys(st.positions).filter((m) => held.includes(m)).length;
@@ -402,7 +402,7 @@ async function cycle(st) {
     const size = Math.floor(Math.min(value * CONFIG.positionPct, usdcAmount - 1));
     if (size < 10) { log("  pas assez d'USDC pour entrer"); break; }
     // 21/12 (revue) : demande de veille ou fin de saison pendant le cycle, revérifiées juste avant chaque achat.
-    if (flattening) { log("  vente avant veille demandée pendant le cycle, aucun achat"); break; }
+    if (flattening || stopping) { log("  vente avant veille ou arrêt demandé pendant le cycle, aucun achat"); break; }
     if ((endsAt - Date.now()) / 3.6e6 <= CONFIG.noEntryHoursBeforeEnd) { log("  plus d'entrée (fin de saison proche)"); break; }
     const vault = await vaultCanPay(c.mint, size, c.priceUsd);
     if (vault === null) { log(`  ${c.symbol} : coffre AudaceFI illisible (réseau), essai au prochain cycle`); continue; }
@@ -435,6 +435,7 @@ const st = loadState();
 //   SIGTERM : arrêt du Mac ou de la session, le bot vend puis s'arrête. Sauf si journal/redemarrage existe
 //             (créé par la commande de redémarrage) : il s'arrête alors sans vendre.
 let flattening = false;
+let stopping = false; // arrêt du Mac demandé : plus aucun achat, même entre deux essais de vente
 const selling = new Set(); // jetons dont la vente est en cours (cycle et veille ne vendent jamais deux fois le même)
 // Achats en cours (21/12, revue) : une demande de veille attend leur fin avant de lire les soldes, sinon un achat
 // confirmé juste après la lecture restait ouvert pendant la veille alors que le bot écrivait « veille-ok ».
@@ -444,7 +445,7 @@ function track(promise) {
   return promise.finally(() => inflight.delete(promise));
 }
 // Renvoie true seulement si, après les ventes, il ne reste plus rien à vendre (vérifié sur les soldes).
-async function flatten(reason) {
+async function flatten(reason, warn = alert) {
   if (flattening) return false;
   flattening = true;
   const t0 = Date.now();
@@ -485,8 +486,8 @@ async function flatten(reason) {
     const after = await holdings(ctx);
     const left = Object.keys(after).filter((m) => m !== usdc && !(ap[m] && after[m].amount * ap[m] < CONFIG.dustUsd));
     ok = left.length === 0;
-    if (!ok) alert(`${reason} : ventes incomplètes, encore détenu ${left.map((m) => st.positions[m]?.symbol ?? m.slice(0, 6)).join(", ")}`);
-  } catch (e) { alert(`ERREUR pendant « ${reason} » : ${e.message}`); }
+    if (!ok) warn(`${reason} : ventes incomplètes, encore détenu ${left.map((m) => st.positions[m]?.symbol ?? m.slice(0, 6)).join(", ")}`);
+  } catch (e) { warn(`ERREUR pendant « ${reason} » : ${e.message}`); }
   finally {
     saveState(st);
     flattening = false;
@@ -514,7 +515,14 @@ process.on("SIGUSR1", async () => {
 });
 process.on("SIGTERM", async () => {
   if (existsSync(RESTART_FILE)) { unlinkSync(RESTART_FILE); log("redémarrage demandé, arrêt sans vendre"); process.exit(0); }
-  await flatten("arrêt du Mac");
+  if (stopping) return;
+  stopping = true;
+  // 23/12 : nouveaux essais pendant 30 s si la vente échoue (le 22/12, réseau coupé, le bot avait abandonné en 0,2 s
+  // et BIRB était resté ouvert). launchd laisse 40 s avant de couper le processus (ExitTimeOut).
+  const until = Date.now() + 30e3;
+  let ok = await flatten("arrêt du Mac", log);
+  while (!ok && Date.now() < until) { await sleep(3000); ok = await flatten("arrêt du Mac, nouvel essai", log); }
+  if (!ok) alert("arrêt du Mac : vente impossible malgré plusieurs essais, des positions peuvent rester ouvertes sans stop");
   process.exit(0);
 });
 

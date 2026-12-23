@@ -43,6 +43,7 @@ export function makeConfig(overrides = {}) {
 export function isCandidate(c, cfg) {
   return c.liquidityUsd >= cfg.minLiquidityUsd && c.volumeH1 >= cfg.minVolumeH1Usd
     && c.h1 >= cfg.minChangeH1 && c.h6 >= cfg.minChangeH6 && c.m5 >= cfg.minChangeM5
+    && c.m5 <= (cfg.maxChangeM5 ?? Infinity) // plafond utilisé seulement par une variante du fantôme
     // Données absurdes (17/12 : PYTH et MET à +500 000 % sur 1 h, prix GeckoTerminal faux) : écartées d'office.
     && c.h1 <= 100 && c.h6 <= 200;
 }
