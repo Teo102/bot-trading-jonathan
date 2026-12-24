@@ -30,3 +30,7 @@ Limites : ACT fait à lui seul 233 des 308 USDC gagnés ; sans lui, la saison 5 
 ## Hypothèse de coût réel revue (23/12)
 
 Les lignes ci-dessus utilisent 0,6 % par échange, une estimation jamais mesurée. Mesure du 23/12 à 08:34 UTC avec `outils/mesurer-couts.mjs` (aller-retour de 1 500 USDC en devis Jupiter, 18 jetons tradés) : 0,30 % par échange en moyenne pondérée par notre volume, de 0 % (cbBTC, WBTC) à 0,5 % (neet, GRIFFAIN, KMNO). C'est un minimum : le glissement et les robots ne sont pas compris, et la mesure est prise à un moment calme. Hypothèse retenue ensuite par Téo : 0,30 % (`REAL_COST` dans `lib/trades.mjs`), avec 0,45 % et 0,6 % en scénarios plus sévères. À 0,30 % : saison 5 -2,8 %, saison 6 +1,65 % (partie journalisée), saison 7 +0,5 % au 23/12.
+
+## Portefeuille papier « jetons peu chers » : critère écrit d'avance (24/12)
+
+Écrit avant la saison 8, donc avant tout résultat. On compare `peuchers` au témoin dans la colonne « coût par jeton ». Il faut au moins 100 trades fermés, soit environ 6 saisons au rythme actuel. L'idée n'est proposée pour le vrai bot que si le résultat est positif, meilleur que le témoin, et encore positif sans son meilleur jeton. Avant 100 trades, on regarde sans conclure.

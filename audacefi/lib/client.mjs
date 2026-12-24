@@ -22,11 +22,17 @@ export class ApiError extends Error {
   }
 }
 
+// Délai maximum d'un appel (24/12) : sans lui, une connexion morte bloquait le cycle, donc les stops, sans limite.
+// Un envoi (POST) a plus de temps : l'ordre peut déjà être parti, et lib/execute.mjs vérifie alors la chaîne.
+export const READ_TIMEOUT_MS = 10000;
+const POST_TIMEOUT_MS = 30000;
+
 export async function api(path, { method = "GET", body } = {}) {
   const res = await fetch(BASE + path, {
     method,
     headers: { Authorization: `Bearer ${KEY}`, ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(method === "GET" ? READ_TIMEOUT_MS : POST_TIMEOUT_MS),
   });
   const text = await res.text();
   let json;

@@ -18,7 +18,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rena
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { PublicKey } from "@solana/web3.js";
-import { ROOT, api } from "./lib/client.mjs";
+import { ROOT, READ_TIMEOUT_MS, api } from "./lib/client.mjs";
 import { TOKEN_PROGRAM_ID, deriveAta, deriveBenchPdas } from "./lib/bench.mjs";
 import { conn, loadContext, executeSwap, tradesToday, SwapRefused, SwapUncertain, JOURNAL } from "./lib/execute.mjs";
 import { readTrades } from "./lib/trades.mjs";
@@ -77,7 +77,7 @@ function writeSnapshot({ ts, seasonId, endsAt, justWoke, universe, md }) {
   try {
     const tokens = {};
     for (const [m, d] of Object.entries(md)) tokens[m] = [d.symbol?.trim(), d.priceUsd, Math.round(d.liquidityUsd), Math.round(d.volumeH1), d.m5, d.h1, d.h6];
-    const snap = { ts, seasonId, endsAt, justWoke, source: dexBlocked ? "gecko" : "dexscreener", fields: ["symbol", "priceUsd", "liquidityUsd", "volumeH1", "m5", "h1", "h6"], universe, tokens };
+    const snap = { ts, seasonId, endsAt, justWoke, source: marketSource, fields: ["symbol", "priceUsd", "liquidityUsd", "volumeH1", "m5", "h1", "h6"], universe, tokens };
     appendFileSync(SNAP_FILE, JSON.stringify(snap) + "\n");
     writeFileSync(SNAP_LAST + ".tmp", JSON.stringify(snap));
     renameSync(SNAP_LAST + ".tmp", SNAP_LAST);
@@ -98,14 +98,19 @@ function adoptPosition(m, p, symbol, fromAudace) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- données de marché (mainnet) ----------
-// DexScreener d'abord ; s'il refuse (le serveur Scaleway reçoit un 403), GeckoTerminal.
-let dexBlocked = process.env.BOT_MARKET === "gecko";
+// DexScreener d'abord ; s'il refuse (le serveur Scaleway reçoit un 403), GeckoTerminal pendant 30 min, puis nouvel
+// essai (24/12 : avant, une seule coupure faisait changer de source jusqu'au redémarrage).
+const DEX_RETRY_MIN = 30;
+let dexBlockedUntil = process.env.BOT_MARKET === "gecko" ? Infinity : 0;
+let marketSource = "dexscreener"; // source du dernier téléchargement réussi, notée dans l'instantané
 async function marketData(mints) {
-  if (!dexBlocked) {
-    try { return await marketDataDex(mints); }
-    catch (e) { dexBlocked = true; log(`DexScreener indisponible (${e.message}), passage à GeckoTerminal`); }
+  if (Date.now() >= dexBlockedUntil) {
+    try { const d = await marketDataDex(mints); marketSource = "dexscreener"; return d; }
+    catch (e) { dexBlockedUntil = Date.now() + DEX_RETRY_MIN * 60e3; log(`DexScreener indisponible (${e.message}), GeckoTerminal pendant ${DEX_RETRY_MIN} min`); }
   }
-  return marketDataGecko(mints);
+  const d = await marketDataGecko(mints);
+  marketSource = "gecko";
+  return d;
 }
 
 async function marketDataGecko(mints) {
@@ -116,7 +121,7 @@ async function marketDataGecko(mints) {
     const url = `https://api.geckoterminal.com/api/v2/networks/solana/tokens/multi/${chunk.join(",")}?include=top_pools`;
     let res;
     for (let attempt = 0; attempt < 4; attempt++) {
-      res = await fetch(url, { headers: { Accept: "application/json" } });
+      res = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
       if (res.status !== 429) break;
       await sleep(20000 * (attempt + 1)); // trop de requêtes : on attend et on réessaie
     }
@@ -150,7 +155,7 @@ async function marketDataDex(mints) {
   const out = {};
   for (let i = 0; i < mints.length; i += 30) {
     const chunk = mints.slice(i, i + 30);
-    const res = await fetch(`https://api.dexscreener.com/tokens/v1/solana/${chunk.join(",")}`);
+    const res = await fetch(`https://api.dexscreener.com/tokens/v1/solana/${chunk.join(",")}`, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
     if (!res.ok) throw new Error(`DexScreener HTTP ${res.status}`);
     for (const p of await res.json()) {
       const a = p.baseToken?.address;
@@ -351,7 +356,7 @@ async function cycle(st) {
   if (!marketOk) return;
   const unknownEntry = held.filter((m) => st.positions[m]?.entryUnknown);
   if (unknownEntry.length) { log(`  position au prix d'entrée inconnu (${unknownEntry.map(sym).join(", ")}) : aucune entrée`); return; }
-  if (flattening || stopping) { log("  vente avant veille ou arrêt en cours, aucune entrée"); return; }
+  if (noBuyNow()) { log("  vente avant veille ou arrêt en cours, aucune entrée"); return; }
   if (justWoke) { log(`  réveil après ${gapMin.toFixed(0)} min de sommeil du Mac : pas d'achat à ce cycle (réveil de nuit possible)`); return; }
   if (pauseDay) { log("  pause du jour : deux jours perdants de suite (réglage du bot), aucune entrée"); return; }
   const open = Object.keys(st.positions).filter((m) => held.includes(m)).length;
@@ -402,7 +407,7 @@ async function cycle(st) {
     const size = Math.floor(Math.min(value * CONFIG.positionPct, usdcAmount - 1));
     if (size < 10) { log("  pas assez d'USDC pour entrer"); break; }
     // 21/12 (revue) : demande de veille ou fin de saison pendant le cycle, revérifiées juste avant chaque achat.
-    if (flattening || stopping) { log("  vente avant veille ou arrêt demandé pendant le cycle, aucun achat"); break; }
+    if (noBuyNow()) { log("  vente avant veille ou arrêt demandé pendant le cycle, aucun achat"); break; }
     if ((endsAt - Date.now()) / 3.6e6 <= CONFIG.noEntryHoursBeforeEnd) { log("  plus d'entrée (fin de saison proche)"); break; }
     const vault = await vaultCanPay(c.mint, size, c.priceUsd);
     if (vault === null) { log(`  ${c.symbol} : coffre AudaceFI illisible (réseau), essai au prochain cycle`); continue; }
@@ -436,6 +441,10 @@ const st = loadState();
 //             (créé par la commande de redémarrage) : il s'arrête alors sans vendre.
 let flattening = false;
 let stopping = false; // arrêt du Mac demandé : plus aucun achat, même entre deux essais de vente
+// Demande de veille reçue (24/12) : pas d'achat pendant 10 min. Avant, une fois la vente finie, un cycle pouvait
+// racheter dans la vingtaine de secondes qui précède la veille, et la position restait sans stop.
+let sleepAskedAt = 0;
+const noBuyNow = () => flattening || stopping || Date.now() - sleepAskedAt < CONFIG.noEntryAfterSleepMin * 60e3;
 const selling = new Set(); // jetons dont la vente est en cours (cycle et veille ne vendent jamais deux fois le même)
 // Achats en cours (21/12, revue) : une demande de veille attend leur fin avant de lire les soldes, sinon un achat
 // confirmé juste après la lecture restait ouvert pendant la veille alors que le bot écrivait « veille-ok ».
@@ -502,6 +511,7 @@ const RESTART_FILE = join(ROOT, "journal", "redemarrage");
 const SHORT_PAUSE_FILE = join(ROOT, "journal", "pause-courte");
 const SHORT_PAUSE_MAX_MIN = 120;
 process.on("SIGUSR1", async () => {
+  sleepAskedAt = Date.now();
   let keep = false;
   if (existsSync(SHORT_PAUSE_FILE)) {
     const askedAt = Date.parse(readFileSync(SHORT_PAUSE_FILE, "utf8").trim());

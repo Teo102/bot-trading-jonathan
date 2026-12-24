@@ -31,6 +31,7 @@ export function makeConfig(overrides = {}) {
   dailyHaltPct: num("BOT_DAILY_HALT_PCT", 3), // arrêt à -3 % depuis le plus haut du jour
   maxTradesPerDay: num("BOT_MAX_TRADES", Infinity), // pas de limite (plafond de sécurité de 40 dans lib/execute.mjs)
   losingDaysPause: num("BOT_LOSING_DAYS_PAUSE", 0), // 0 = pas de pause après des jours perdants
+  noEntryAfterSleepMin: num("BOT_NO_ENTRY_SLEEP_MIN", 10), // pas d'achat dans les 10 min après une demande de veille (24/12)
   noEntryHoursBeforeEnd: num("BOT_NO_ENTRY_H", 14),
   flattenHoursBeforeEnd: num("BOT_FLATTEN_H", 2),
   exposureFloorPct: num("BOT_EXPOSURE_FLOOR", 3),

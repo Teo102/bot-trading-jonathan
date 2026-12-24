@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import bs58 from "bs58";
 import { Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
 import {
-  ROOT, ApiError, getState, getAllowlist, getBench,
+  ROOT, READ_TIMEOUT_MS, ApiError, getState, getAllowlist, getBench,
   postSwapIntent, postQuote, postSignature, postCosign, postResult,
 } from "./client.mjs";
 import {
@@ -22,7 +22,10 @@ const WALLET_PATH = resolve(ROOT, process.env.AUDACEFI_WALLET_PATH || "../secret
 export const JOURNAL = join(ROOT, "journal", "trades.jsonl");
 const DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
 
-export const conn = new Connection(RPC, "confirmed");
+export const conn = new Connection(RPC, {
+  commitment: "confirmed",
+  fetch: (url, opts) => fetch(url, { ...opts, signal: AbortSignal.timeout(READ_TIMEOUT_MS) }),
+});
 
 export class SwapRefused extends Error {}
 // Ordre diffusé dont on ne sait pas s'il a eu lieu : le bot ne doit pas acheter tant que ce n'est pas tiré au clair.
