@@ -12,6 +12,7 @@ import { api } from "./lib/client.mjs";
 import { TOKEN_PROGRAM_ID } from "./lib/bench.mjs";
 import { conn, loadContext, JOURNAL } from "./lib/execute.mjs";
 import { readTrades, confirmedTrades, positionsFromTrades, REAL_COST, REAL_COST_TXT } from "./lib/trades.mjs";
+import { loadMarket, marketAdvantage } from "./lib/marche.mjs";
 
 let CAPITAL_DEPART = Number(process.env.BILAN_CAPITAL ?? 10000);
 const FRAIS_AUDACEFI = 0.001;
@@ -75,6 +76,10 @@ for (const [nom, cout] of SCENARIOS) {
   const extra = volume * (cout - FRAIS_AUDACEFI);
   console.log(`Coûts réels ${nom.padEnd(10)} (${(cout * 100).toFixed(2)} %) ${usd(pnl - extra).padStart(14)}  ${pct(pnl - extra)}   coût en plus ${extra.toFixed(2)} USDC`);
 }
+// 28/12 : le prix AudaceFI est en retard sur le marché, ce qui avantage le bot (achats après une hausse).
+const adv = marketAdvantage(loadMarket(new URL("./journal/marche.jsonl", import.meta.url), DEPUIS), trades.map((t) => ({ t: Date.parse(t.ts), mint: t.tokenMainnet, side: t.side, priceUsd: t.priceUsd, usd: notionnel(t) })));
+const auMarche = pnl - volume * (REAL_COST - FRAIS_AUDACEFI) - adv.usd;
+console.log(`Prix du marché + ${REAL_COST_TXT} ${usd(auMarche).padStart(18)}  ${pct(auMarche)}   avantage du prix AudaceFI ${usd(adv.usd)}${adv.missing ? `, ${adv.missing} ordre(s) sur ${adv.n} sans prix de marché` : ""}`);
 console.log("");
 console.log(`Trades fermés : ${fermes.length}`);
 for (const f of fermes) {

@@ -9,7 +9,7 @@ But : voir, saison après saison, si les gains tiennent une fois les coûts rée
 | 5 (07–12/12) | réglages de la saison 5 | -1,70 % (-170 USDC) | -4,5 % (-453) | 19 | 9 |
 | 5 rejouée | règles du 18/12 sur les mêmes entrées | +1,4 % (+138) | -1,2 % (-115) | 16 | 10 |
 | 6 (14–19/12), finale | règles du 13 au 18/12, bot sur le Mac dès le 16/12 | +3,2 % (10 146,27 contre 9 830,31) | environ 0 % (-0,09 % sur la partie journalisée, 0,6 % par échange) | 18 (journalisés) | 14 |
-| 7 (21–26/12), finale | règles du 21/12, correctifs du 24/12 en cours de saison | +2,2 % (10 367,59 contre 10 146,27) | +0,8 % à 0,30 % par échange ; entre -1,2 et -1,7 % aux prix du marché (`BILAN-2026-12-28.md`) | 23 | 10 |
+| 7 (21–26/12), finale | règles du 21/12, correctifs du 24/12 en cours de saison | +2,2 % (10 367,59 contre 10 146,27) | +0,8 % à 0,30 % par échange ; environ -1,2 % aux prix du marché (`BILAN-2026-12-28.md`) | 23 | 10 |
 
 ## Rejeu de la saison 5 (18/12)
 
@@ -34,4 +34,4 @@ Les lignes ci-dessus utilisent 0,6 % par échange, une estimation jamais mesuré
 
 ## Portefeuille papier « jetons peu chers » : critère écrit d'avance (24/12)
 
-Écrit avant la saison 8, donc avant tout résultat. On compare `peuchers` au témoin dans la colonne « coût par jeton ». Il faut au moins 100 trades fermés, soit environ 6 saisons au rythme actuel. L'idée n'est proposée pour le vrai bot que si le résultat est positif, meilleur que le témoin, et encore positif sans son meilleur jeton. Avant 100 trades, on regarde sans conclure.
+Écrit avant la saison 8, donc avant tout résultat. On compare `peuchers` au témoin dans la colonne « coût par jeton ». Ajout du 28/12, avant tout trade fermé de `peuchers` : la colonne « au marché », ajoutée ce jour, doit aller dans le même sens. Il faut au moins 100 trades fermés, soit environ 6 saisons au rythme actuel. L'idée n'est proposée pour le vrai bot que si le résultat est positif, meilleur que le témoin, et encore positif sans son meilleur jeton. Avant 100 trades, on regarde sans conclure.

@@ -34,6 +34,10 @@ export function makeConfig(overrides = {}) {
   noEntryAfterSleepMin: num("BOT_NO_ENTRY_SLEEP_MIN", 10), // pas d'achat dans les 10 min après une demande de veille (24/12)
   noEntryHoursBeforeEnd: num("BOT_NO_ENTRY_H", 14),
   flattenHoursBeforeEnd: num("BOT_FLATTEN_H", 2),
+  // Faux signaux (28/12) : pas d'achat si le prix du marché dépasse le prix AudaceFI de plus de 2 %. Actif seulement
+  // après la fin de la saison 8, pour ne pas mélanger deux règles dans une même saison.
+  maxMarketGap: num("BOT_MAX_MARKET_GAP", 0.02),
+  marketGapFrom: process.env.BOT_MARKET_GAP_FROM ?? "2027-01-02T10:00:00Z",
   exposureFloorPct: num("BOT_EXPOSURE_FLOOR", 3),
   dustUsd: 1,
 };
@@ -48,6 +52,18 @@ export function isCandidate(c, cfg) {
     // Données absurdes (17/12 : PYTH et MET à +500 000 % sur 1 h, prix GeckoTerminal faux) : écartées d'office.
     && c.h1 <= 100 && c.h6 <= 200;
 }
+
+// Écart entre le prix du marché (celui du signal) et le prix AudaceFI (agrégateur Jupiter). Un marché bien plus haut est
+// le plus souvent un saut d'une seule pool, qui revient au cycle suivant : 15 des 19 signaux WBTC du 21 au 28/12.
+// Renvoie { ok, gap } ; prix AudaceFI absent = pas d'achat, l'écart n'est pas vérifiable.
+export const gapFilterOn = (cfg, now) => cfg.maxMarketGap < Infinity && now >= Date.parse(cfg.marketGapFrom);
+export function checkMarketGap(marketUsd, audaceUsd, cfg, now) {
+  if (!gapFilterOn(cfg, now)) return { ok: true, gap: null };
+  if (!(marketUsd > 0) || !(audaceUsd > 0)) return { ok: false, gap: null };
+  const gap = marketUsd / audaceUsd - 1;
+  return { ok: gap <= cfg.maxMarketGap, gap };
+}
+export const gapText = (g) => (g === null ? "prix AudaceFI absent, écart avec le marché non vérifiable" : `faux signal possible, marché ${(g * 100).toFixed(1)} % au-dessus d'AudaceFI`);
 
 // Jetons assez liquides pour être achetés, sans condition de hausse (portefeuille « hasard » du fantôme).
 export const isLiquid = (c, cfg) => c.liquidityUsd >= cfg.minLiquidityUsd && c.volumeH1 >= cfg.minVolumeH1Usd

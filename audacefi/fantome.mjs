@@ -11,6 +11,8 @@
 //   sanspic  pas d'achat après une hausse de plus de 1 % en 5 min (ajouté le 23/12, commence avec la saison 8) ;
 //   peuchers n'achète que les jetons dont un échange coûte 0,35 % au plus, devis Jupiter pris au moment de l'achat
 //            (ajouté le 24/12, commence avec la saison 8) ;
+//   sansfiltre garde les signaux que le filtre anti-faux signal du bot écarte (28/12, commence avec la saison 9) : mesure
+//            ce que ce filtre change ;
 //   hasard   achète au hasard parmi les jetons liquides, sans condition de hausse : dit si choisir les plus fortes
 //            hausses rapporte vraiment quelque chose.
 //
@@ -29,10 +31,11 @@ import { PublicKey } from "@solana/web3.js";
 import { ROOT, api, getBench } from "./lib/client.mjs";
 import { conn } from "./lib/execute.mjs";
 import { deriveAta, deriveBenchPdas } from "./lib/bench.mjs";
-import { makeConfig, isCandidate, isLiquid, exitDecision } from "./lib/regles.mjs";
+import { makeConfig, isCandidate, isLiquid, exitDecision, checkMarketGap, gapText } from "./lib/regles.mjs";
 import { updateDay, drawdownFromDayHighPct } from "./lib/discipline.mjs";
-import { REAL_COST, REAL_COST_TXT } from "./lib/trades.mjs";
+import { REAL_COST, REAL_COST_TXT, readTrades } from "./lib/trades.mjs";
 import { swapCost } from "./lib/couts.mjs";
+import { loadMarket, marketAdvantage } from "./lib/marche.mjs";
 
 const BOOKS = [
   { id: "temoin", label: "témoin (règles du bot)", rules: {}, sleepSell: true },
@@ -41,6 +44,7 @@ const BOOKS = [
   { id: "veille", label: "garde pendant la veille", rules: {}, sleepSell: false },
   { id: "sanspic", label: "pas de pic sur 5 min", rules: { maxChangeM5: 1 }, sleepSell: true },
   { id: "peuchers", label: "jetons peu chers (0,35 %)", rules: { maxSwapCost: 0.0035 }, sleepSell: true },
+  { id: "sansfiltre", label: "sans filtre faux signal", rules: { maxMarketGap: Infinity }, sleepSell: true },
   { id: "hasard", label: "hasard parmi les liquides", rules: {}, sleepSell: true, random: true },
 ];
 const FEE = 0.001; // frais AudaceFI par échange
@@ -215,14 +219,19 @@ async function processSnapshot(st, snap) {
         if (value !== null && !skipWake && hoursLeft > cfg.noEntryHoursBeforeEnd && slots > 0) {
           let pool = universe.filter((m) => !book.positions[m] && px(m) && now - (book.cooldowns[m] ?? 0) > cfg.reentryCooldownMin * 60e3)
             .map((m) => ({ mint: m, ...tokens[m] }));
+          const gapOk = (m) => checkMarketGap(tokens[m].priceUsd, px(m), cfg, now).ok;
           if (def.random) {
             const r = rng(snap.ts + def.id);
             // Même moment que les signaux du bot, autre jeton : il n'achète que quand le filtre du bot trouve des
             // candidats, autant qu'il y en a, mais tirés au hasard parmi tous les jetons liquides.
-            const nSignals = universe.filter((m) => isCandidate(tokens[m], cfg)).length;
-            pool = pool.filter((c) => isLiquid(c, cfg)).map((c) => ({ c, k: r() })).sort((a, b) => a.k - b.k).map((x) => x.c).slice(0, nSignals);
+            const nSignals = universe.filter((m) => isCandidate(tokens[m], cfg) && gapOk(m)).length;
+            pool = pool.filter((c) => isLiquid(c, cfg) && gapOk(c.mint)).map((c) => ({ c, k: r() })).sort((a, b) => a.k - b.k).map((x) => x.c).slice(0, nSignals);
           } else {
-            pool = pool.filter((c) => isCandidate(c, cfg)).sort((a, b) => b.h1 - a.h1);
+            pool = pool.filter((c) => isCandidate(c, cfg)).filter((c) => {
+              const g = checkMarketGap(c.priceUsd, px(c.mint), cfg, now);
+              if (!g.ok) blog(`${c.symbol} écarté : ${gapText(g.gap)}`);
+              return g.ok;
+            }).sort((a, b) => b.h1 - a.h1);
           }
           let k = 0;
           for (const c of pool) {
@@ -266,18 +275,26 @@ function bilan(st) {
   const livePerf = st.live0 && live ? (live.value / st.live0.value - 1) * 100 : null;
   console.log(`Saison ${st.seasonId ?? "?"}, portefeuilles papier partis de ${CAPITAL} USDC le ${Object.values(st.books)[0]?.startedAt?.slice(0, 16) ?? "?"} UTC`);
   console.log(`Vrai bot sur la même période : ${livePerf === null ? "?" : (livePerf >= 0 ? "+" : "") + livePerf.toFixed(2) + " %"}`);
-  console.log(`portefeuille                 valeur*   AudaceFI  à ${REAL_COST_TXT}  coût par jeton   échanges   positions ouvertes`);
+  console.log(`portefeuille                 valeur*   AudaceFI  à ${REAL_COST_TXT}  coût par jeton   au marché   échanges   positions ouvertes`);
+  const start = Object.values(st.books)[0]?.startedAt ?? "";
+  const snaps = loadMarket(join(J, "marche.jsonl"), start);
+  const rows = readTrades(TRADES_FILE).filter((t) => t.ts >= start);
+  let missing = 0;
   for (const d of BOOKS) {
     const b = st.books[d.id];
     if (!b) continue;
+    const adv = marketAdvantage(snaps, rows.filter((t) => t.book === d.id).map((t) => ({ t: Date.parse(t.ts), mint: t.mint, side: t.side, priceUsd: t.priceUsd, usd: t.usdc })));
+    missing += adv.missing;
     const v = b.usdc + Object.values(b.positions).reduce((s, p) => s + p.costBasis, 0);
     const r = (v / CAPITAL - 1) * 100;
     const rr = ((v - b.volume * (REAL_COST - FEE)) / CAPITAL - 1) * 100;
     const rt = ((v - ((b.realCost ?? b.volume * REAL_COST) - b.volume * FEE)) / CAPITAL - 1) * 100;
+    const rm = rt - (adv.usd / CAPITAL) * 100;
     const f = (x) => ((x >= 0 ? "+" : "") + x.toFixed(2) + " %").padStart(9);
-    console.log(`${d.label.padEnd(28)} ${v.toFixed(0).padStart(7)}  ${f(r)}  ${f(rr)}  ${f(rt).padStart(14)}  ${String(b.nSwaps).padStart(8)}   ${Object.values(b.positions).map((p) => p.symbol).join(", ") || "-"}`);
+    console.log(`${d.label.padEnd(28)} ${v.toFixed(0).padStart(7)}  ${f(r)}  ${f(rr)}  ${f(rt).padStart(14)}   ${f(rm)}  ${String(b.nSwaps).padStart(8)}   ${Object.values(b.positions).map((p) => p.symbol).join(", ") || "-"}`);
   }
   console.log("* positions ouvertes comptées à leur prix d'achat");
+  console.log(`au marché : coût par jeton, et ordres recalculés au prix du marché au lieu du prix AudaceFI, en retard${missing ? ` (${missing} ordre(s) sans prix de marché, laissés tels quels)` : ""}`);
 }
 
 const st = loadState();

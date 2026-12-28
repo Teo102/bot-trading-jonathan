@@ -23,7 +23,7 @@ import { TOKEN_PROGRAM_ID, deriveAta, deriveBenchPdas } from "./lib/bench.mjs";
 import { conn, loadContext, executeSwap, tradesToday, SwapRefused, SwapUncertain, JOURNAL } from "./lib/execute.mjs";
 import { readTrades } from "./lib/trades.mjs";
 import { updateDay, drawdownFromDayHighPct, losingDayPause } from "./lib/discipline.mjs";
-import { makeConfig, isCandidate, exitDecision } from "./lib/regles.mjs";
+import { makeConfig, isCandidate, exitDecision, gapFilterOn, checkMarketGap, gapText } from "./lib/regles.mjs";
 
 const CONFIG = makeConfig();
 const SOL_MAINNET = "So11111111111111111111111111111111111111112";
@@ -377,13 +377,23 @@ async function cycle(st) {
     return;
   }
 
-  const candidates = universe
+  let candidates = universe
     .filter((m) => !held.includes(m) && md[m])
     .filter((m) => now - (st.cooldowns[m] ?? 0) > CONFIG.reentryCooldownMin * 60e3)
     .map((m) => ({ mint: m, ...md[m] }))
     .filter((c) => isCandidate(c, CONFIG))
     .sort((a, b) => b.h1 - a.h1);
   log(`  candidats (${candidates.length}) : ${candidates.length ? candidates.slice(0, 5).map((c) => `${c.symbol} (1 h ${c.h1} %, 6 h ${c.h6} %)`).join(", ") : "aucun"}`);
+
+  // Faux signaux (28/12) : le prix du marché doit être confirmé par AudaceFI (lib/regles.mjs). Revu à chaque cycle, sans pause.
+  if (candidates.length && gapFilterOn(CONFIG, now)) {
+    const cap = await audacePrices(candidates.map((c) => c.mint));
+    candidates = candidates.filter((c) => {
+      const g = checkMarketGap(c.priceUsd, cap[c.mint], CONFIG, now);
+      if (!g.ok) log(`  ${c.symbol} écarté : ${gapText(g.gap)}`);
+      return g.ok;
+    });
+  }
 
   // Le coffre d'AudaceFI doit détenir le jeton pour pouvoir nous le livrer. Sans coffre, le serveur
   // répond 502 à la co-signature (constaté le 07/12 sur CLAUDIA et Pois) : on écarte ces jetons.
