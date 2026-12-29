@@ -1,0 +1,28 @@
+{
+ "maintenant_utc": "2026-12-29T10:25:12Z",
+ "week_ends_comptes": 3,
+ "week_ends_actifs": 0,
+ "positions": 0,
+ "incidents_du_passage": [],
+ "base": {
+  "net_cumule": 0.0,
+  "drawdown_max": 0.0,
+  "sharpe_annualise": null
+ },
+ "stressee": {
+  "net_cumule": 0.0,
+  "drawdown_max": 0.0,
+  "sharpe_annualise": null
+ },
+ "couts_doubles": {
+  "net_cumule": 0.0,
+  "drawdown_max": 0.0,
+  "sharpe_annualise": null
+ },
+ "temoin": {
+  "net_cumule": -0.0015977365528558884,
+  "drawdown_max": 0.0015977365528558884,
+  "sharpe_annualise": -4.163331998932265
+ },
+ "signaux_seulement": false
+}

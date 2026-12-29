@@ -1,0 +1,13 @@
+vendredi,groupe,statut,ecrit_utc,eligibles,signaux,retenus,places,empreinte
+2026-12-04,mp,ecrit,2026-12-06T22:02:02Z,4,0,0,6,0b74ac528f2dda0e
+2026-12-04,temoin_mp,ecrit,2026-12-06T22:02:02Z,2,2,2,6,10213f700f209abc
+2026-12-04,act,manque,2026-12-29T10:25:10Z,,,,,
+2026-12-04,temoin_act,manque,2026-12-29T10:25:10Z,,,,,
+2026-12-11,mp,manque,2026-12-29T10:25:10Z,,,,,
+2026-12-11,act,manque,2026-12-29T10:25:10Z,,,,,
+2026-12-11,temoin_mp,manque,2026-12-29T10:25:10Z,,,,,
+2026-12-11,temoin_act,manque,2026-12-29T10:25:10Z,,,,,
+2026-12-18,mp,manque,2026-12-29T10:25:10Z,,,,,
+2026-12-18,act,manque,2026-12-29T10:25:10Z,,,,,
+2026-12-18,temoin_mp,manque,2026-12-29T10:25:10Z,,,,,
+2026-12-18,temoin_act,manque,2026-12-29T10:25:10Z,,,,,
