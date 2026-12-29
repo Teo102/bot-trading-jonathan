@@ -6,6 +6,7 @@
 //
 // <JETON> = symbole de la liste autorisée (une fois gelée) ou adresse mainnet du jeton.
 import { PublicKey } from "@solana/web3.js";
+import { api } from "./lib/client.mjs";
 import { loadContext, executeSwap, devnetBalanceRaw, SwapRefused } from "./lib/execute.mjs";
 
 const args = process.argv.slice(2);
@@ -23,7 +24,10 @@ try {
   try { new PublicKey(tokenMainnet); } catch { throw new SwapRefused(`jeton inconnu : ${tokenArg}`); }
   console.log(`Joueur ${ctx.player.toBase58()} | ${ctx.reg.category} | saison active : ${ctx.state.season.active ? "oui" : "non"}`);
   const amountRaw = sellAll ? await devnetBalanceRaw(ctx, tokenMainnet) : undefined;
-  await executeSwap(ctx, { side, tokenMainnet, amount: Number(amountArg), amountRaw, dryRun: !execute });
+  // Une vente réelle exige un prix de référence (29/12) : celui d'AudaceFI, avec la même marge de 8 % que le bot.
+  const prix = side === "sell" && execute ? (await api(`/v1/market/prices?mints=${tokenMainnet}`)).prices?.[tokenMainnet] : null;
+  const ref = prix?.status === "priced" ? { refPriceUsd: prix.priceUsd, maxDeviation: 0.08 } : {};
+  await executeSwap(ctx, { side, tokenMainnet, amount: Number(amountArg), amountRaw, dryRun: !execute, ...ref });
   if (!execute) console.log("Rien n'a été envoyé. Ajoutez --execute pour passer l'ordre.");
 } catch (e) {
   console.error(`ARRÊT : ${e.message}`);

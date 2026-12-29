@@ -44,9 +44,11 @@ export function makeConfig(overrides = {}) {
   return { ...CONFIG, ...overrides };
 }
 
-// Filtre d'entrée. Une variation absente (NaN) ne passe pas.
+// Filtre d'entrée. Une variation absente ne passe pas : NaN dans le bot, mais null une fois relue dans l'instantané JSON,
+// et null compte comme 0 dans une comparaison (29/12 : faux candidats dans les portefeuilles papier).
 export function isCandidate(c, cfg) {
-  return c.liquidityUsd >= cfg.minLiquidityUsd && c.volumeH1 >= cfg.minVolumeH1Usd
+  return [c.h1, c.h6, c.m5].every(Number.isFinite)
+    && c.liquidityUsd >= cfg.minLiquidityUsd && c.volumeH1 >= cfg.minVolumeH1Usd
     && c.h1 >= cfg.minChangeH1 && c.h6 >= cfg.minChangeH6 && c.m5 >= cfg.minChangeM5
     && c.m5 <= (cfg.maxChangeM5 ?? Infinity) // plafond utilisé seulement par une variante du fantôme
     // Données absurdes (17/12 : PYTH et MET à +500 000 % sur 1 h, prix GeckoTerminal faux) : écartées d'office.
@@ -67,7 +69,7 @@ export const gapText = (g) => (g === null ? "prix AudaceFI absent, écart avec l
 
 // Jetons assez liquides pour être achetés, sans condition de hausse (portefeuille « hasard » du fantôme).
 export const isLiquid = (c, cfg) => c.liquidityUsd >= cfg.minLiquidityUsd && c.volumeH1 >= cfg.minVolumeH1Usd
-  && Number.isFinite(c.h1) && c.h1 <= 100 && c.h6 <= 200;
+  && Number.isFinite(c.h1) && Number.isFinite(c.h6) && c.h1 <= 100 && c.h6 <= 200;
 
 // Décision de sortie pour une position, au prix p. pos : { entry, peak, openedAt, floor, takeProfitTaken }.
 // Met à jour pos.peak. canTakeProfit : faux si le budget d'échanges du jour ne permet pas la vente partielle.

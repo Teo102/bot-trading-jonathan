@@ -1,20 +1,30 @@
 // Lecture du journal des ordres et reconstitution des positions (18/12/2026, d'après la revue de Jonathan).
 //
 // - Une ligne illisible est ignorée, elle ne fait plus disparaître tout le journal.
+// - Journal absent = aucun ordre. Journal présent mais illisible (droits, disque, contenu abîmé) = erreur (29/12) : avant,
+//   il passait pour vide, donc une position perdait son prix d'entrée et les ordres à l'issue inconnue disparaissaient.
 // - Un ordre noté « failed » ou « unknown » puis retrouvé sur la chaîne (outils/rapprocher.mjs ou lib/execute.mjs)
 //   reçoit une ligne « confirmed » avec reconciles = son intentId : c'est elle qui compte.
 // - Une position n'est fermée que quand toute la quantité achetée est revendue. Avant, la première vente
 //   fermait la position : CARDS (deux moitiés vendues) sortait à -695 USDC au lieu de +75.
 import { readFileSync } from "node:fs";
 
+export class JournalIllisible extends Error {}
+
 export function readTrades(file) {
   let txt = "";
-  try { txt = readFileSync(file, "utf8"); } catch { return []; }
+  try { txt = readFileSync(file, "utf8"); }
+  catch (e) {
+    if (e.code === "ENOENT") return [];
+    throw new JournalIllisible(`journal des ordres illisible (${file}) : ${e.message}`);
+  }
   const rows = [];
+  let bad = 0;
   for (const line of txt.split("\n")) {
     if (!line.trim()) continue;
-    try { rows.push(JSON.parse(line)); } catch { /* ligne tronquée : ignorée */ }
+    try { rows.push(JSON.parse(line)); } catch { bad++; /* ligne tronquée : ignorée */ }
   }
+  if (bad && !rows.length) throw new JournalIllisible(`journal des ordres illisible (${file}) : aucune des ${bad} ligne(s) n'est lisible`);
   return rows.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
 }
 

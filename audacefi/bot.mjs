@@ -18,9 +18,9 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rena
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { PublicKey } from "@solana/web3.js";
-import { ROOT, READ_TIMEOUT_MS, api } from "./lib/client.mjs";
+import { ROOT, READ_TIMEOUT_MS, POST_TIMEOUT_MS, api } from "./lib/client.mjs";
 import { TOKEN_PROGRAM_ID, deriveAta, deriveBenchPdas } from "./lib/bench.mjs";
-import { conn, loadContext, executeSwap, tradesToday, SwapRefused, SwapUncertain, JOURNAL } from "./lib/execute.mjs";
+import { conn, loadContext, executeSwap, tradesToday, SwapRefused, SwapUncertain, SwapCancelled, JOURNAL } from "./lib/execute.mjs";
 import { readTrades } from "./lib/trades.mjs";
 import { updateDay, drawdownFromDayHighPct, losingDayPause } from "./lib/discipline.mjs";
 import { makeConfig, isCandidate, exitDecision, gapFilterOn, checkMarketGap, gapText } from "./lib/regles.mjs";
@@ -86,12 +86,21 @@ function writeSnapshot({ ts, seasonId, endsAt, justWoke, universe, md }) {
 
 // Position détenue sans fiche dans l'état (état perdu, ordre à l'issue inconnue) : prix d'entrée et heure repris du
 // dernier achat du journal, même non confirmé. Sans achat connu, le prix du moment, et les achats sont bloqués.
-function adoptPosition(m, p, symbol, fromAudace) {
-  const buy = readTrades(JOURNAL).filter((t) => t.side === "buy" && t.tokenMainnet === m && t.priceUsd && t.status !== "aborted" && t.status !== "refused").pop();
+// Journal illisible (29/12) : fiche provisoire au prix du moment (les stops marchent, les achats sont bloqués), refaite à
+// chaque cycle (prev) jusqu'à ce que le journal soit de nouveau lisible.
+function adoptPosition(m, p, symbol, fromAudace, prev) {
+  let rows;
+  try { rows = readTrades(JOURNAL); }
+  catch (e) {
+    alert(`${symbol} : prix d'entrée inconnu, ${e.message}. Fiche provisoire, nouvel essai au prochain cycle`);
+    return prev ?? { entry: p, peak: p, openedAt: Date.now(), symbol, adopted: true, entrySource: fromAudace ? "audacefi" : "marche", entryUnknown: true, entryProvisional: true };
+  }
+  const buy = rows.filter((t) => t.side === "buy" && t.tokenMainnet === m && t.priceUsd && t.status !== "aborted" && t.status !== "refused").pop();
   if (buy && Date.now() - Date.parse(buy.ts) < 72 * 3.6e6) {
     log(`  ${symbol} : position sans fiche, prix d'entrée repris du journal (${buy.priceUsd}, ${buy.ts.slice(0, 16)}), plus haut inconnu`);
-    return { entry: buy.priceUsd, peak: Math.max(buy.priceUsd, p), openedAt: Date.parse(buy.ts), symbol: buy.token?.trim() || symbol, adopted: true, entrySource: "journal", peakUnknown: true };
+    return { entry: buy.priceUsd, peak: Math.max(buy.priceUsd, p, prev?.peak ?? 0), openedAt: Date.parse(buy.ts), symbol: buy.token?.trim() || symbol, adopted: true, entrySource: "journal", peakUnknown: true, ...(prev?.takeProfitTaken ? { takeProfitTaken: true } : {}) };
   }
+  if (prev) return { ...prev, entryProvisional: undefined };
   alert(`${symbol} détenu sans achat connu : prix d'entrée pris au prix du moment ${p}, achats bloqués tant que la position est ouverte`);
   return { entry: p, peak: p, openedAt: Date.now(), symbol, adopted: true, entrySource: fromAudace ? "audacefi" : "marche", entryUnknown: true };
 }
@@ -196,7 +205,7 @@ function rebaseEntries(st, held, ap) {
   for (const m of held) {
     const pos = st.positions[m];
     if (!pos || pos.entrySource === "audacefi") continue;
-    trades ??= (() => { try { return readFileSync(JOURNAL, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } })();
+    trades ??= (() => { try { return readTrades(JOURNAL); } catch (e) { log(`  prix d'entrée non recalés : ${e.message}`); return []; } })();
     const buy = trades.filter((t) => t.status === "confirmed" && t.side === "buy" && t.tokenMainnet === m).pop();
     if (!buy?.priceUsd) continue;
     const old = pos.entry;
@@ -267,6 +276,8 @@ async function cycle(st) {
   const px = (m) => [ap[m], md[m]?.priceUsd].map(Number).find(p => Number.isFinite(p) && p > 0);
   const sym = (m) => md[m]?.symbol ?? st.positions[m]?.symbol ?? m.slice(0, 6);
   rebaseEntries(st, held, ap);
+  // Dernier prix vu de chaque position, référence de secours d'une vente quand les deux sources de prix sont en panne.
+  st.lastPx = Object.fromEntries(held.map((m) => [m, px(m) ? { p: px(m), t: now } : st.lastPx?.[m]]).filter(([, v]) => v));
 
   const usdcAmount = bal[usdc]?.amount ?? 0;
   const missing = held.filter(m => !px(m));
@@ -285,7 +296,9 @@ async function cycle(st) {
   const maxDailyLoss = reg.commitments?.maxDailyLossPct ?? 2;
   const haltAt = CONFIG.dailyHaltPct;
   const pauseDay = season && CONFIG.losingDaysPause > 0 ? losingDayPause(st, day, season.id, CONFIG.losingDaysPause) : false;
-  const nTrades = tradesToday();
+  // Un journal illisible ne doit pas empêcher les stops : on continue le cycle, sans aucun achat (29/12).
+  let nTrades = 0, journalOk = true;
+  try { nTrades = tradesToday(); } catch (e) { journalOk = false; alert(`${e.message}. Stops maintenus, aucun achat`); }
   const maxTrades = CONFIG.maxTradesPerDay;
 
   if (complete) log(`valeur ${value.toFixed(2)} USDC (USDC ${usdcAmount.toFixed(2)}, positions ${positionsValue.toFixed(2)}) | jour ${dayPnlPct.toFixed(2)} % (depuis le plus haut ${ddDayPct.toFixed(2)} %) | exposition ${exposurePct.toFixed(1)} % (moy. ${avgExposure.toFixed(1)} %) | trades ${nTrades}${Number.isFinite(maxTrades) ? "/" + maxTrades : " (sans limite)"} | fin dans ${hoursLeft.toFixed(1)} h | univers ${universe.length}`);
@@ -301,7 +314,7 @@ async function cycle(st) {
     const partial = fraction < 1;
     const amountRaw = partial ? (bal[mint].raw * BigInt(Math.round(fraction * 1000))) / 1000n : bal[mint].raw;
     try {
-      await executeSwap(ctx, { side: "sell", tokenMainnet: mint, amountRaw, dryRun: !LIVE, refPriceUsd: px(mint), maxDeviation: 0.08, log });
+      await executeSwap(ctx, { side: "sell", tokenMainnet: mint, amountRaw, dryRun: !LIVE, refPriceUsd: px(mint) ?? recentPx(mint), maxDeviation: 0.08, log });
       if (partial) { extraTrades += 1; if (LIVE) st.positions[mint].takeProfitTaken = true; }
       else if (LIVE) { delete st.positions[mint]; st.cooldowns[mint] = now; }
     } catch (e) { alert(`échec de la sortie ${label} (${reason}) : ${e.message.split("\n")[0].slice(0, 200)}. Position toujours ouverte, nouvel essai au prochain cycle`); }
@@ -338,7 +351,8 @@ async function cycle(st) {
   for (const m of held) {
     const p = px(m);
     if (!p) { alert(`aucun prix pour ${sym(m)} (ni AudaceFI ni marché) : stops non vérifiés à ce cycle`); continue; }
-    const pos = (st.positions[m] ??= adoptPosition(m, p, sym(m), Boolean(ap[m])));
+    if (!st.positions[m] || st.positions[m].entryProvisional) st.positions[m] = adoptPosition(m, p, sym(m), Boolean(ap[m]), st.positions[m]);
+    const pos = st.positions[m];
     const d = exitDecision(pos, p, now, CONFIG, { canTakeProfit: nTrades + extraTrades + 1 + held.length <= maxTrades });
     if (d.kind !== "garde") await sellAll(m, d.reason, d.fraction);
     else log(`  garde ${sym(m)} : ${(d.gain * 100).toFixed(1)} % depuis l'entrée, ${(d.fromPeak * 100).toFixed(1)} % depuis le plus haut (prix ${ap[m] ? "AudaceFI" : "marché"})`);
@@ -354,6 +368,7 @@ async function cycle(st) {
   // 5. Entrées.
   if (!complete) return;
   if (!marketOk) return;
+  if (!journalOk) { log("  journal des ordres illisible : aucune entrée"); return; }
   const unknownEntry = held.filter((m) => st.positions[m]?.entryUnknown);
   if (unknownEntry.length) { log(`  position au prix d'entrée inconnu (${unknownEntry.map(sym).join(", ")}) : aucune entrée`); return; }
   if (noBuyNow()) { log("  vente avant veille ou arrêt en cours, aucune entrée"); return; }
@@ -371,7 +386,7 @@ async function cycle(st) {
     const size = Math.floor(Math.min(value * CONFIG.positionPct, usdcAmount - 1));
     log(`PLANCHER D'EXPOSITION : moyenne ${avgExposure.toFixed(1)} % < ${CONFIG.exposureFloorPct} %, achat de SOL pour ${size} USDC`);
     try {
-      const r = await track(executeSwap(ctx, { side: "buy", tokenMainnet: SOL_MAINNET, amount: size, dryRun: !LIVE, refPriceUsd: md[SOL_MAINNET]?.priceUsd, log }));
+      const r = await track(SOL_MAINNET, executeSwap(ctx, { side: "buy", tokenMainnet: SOL_MAINNET, amount: size, dryRun: !LIVE, refPriceUsd: md[SOL_MAINNET]?.priceUsd, cancelIf: noBuyNow, log }));
       if (LIVE) st.positions[SOL_MAINNET] = { entry: r.priceUsd, peak: r.priceUsd, openedAt: now, symbol: "SOL", floor: true, entrySource: "audacefi" };
     } catch (e) { log(`  échec de l'achat plancher : ${e.message}`); }
     return;
@@ -426,13 +441,18 @@ async function cycle(st) {
       st.cooldowns[c.mint] = now - (CONFIG.reentryCooldownMin - 360) * 60e3; // pause de 6 h
       continue;
     }
+    // Le contrôle du coffre attend le réseau : la demande de veille est relue juste après, puis à chaque étape de l'ordre
+    // jusqu'à la diffusion (cancelIf). Avant le 29/12, une demande reçue pendant cette attente n'arrêtait pas l'achat.
+    if (noBuyNow()) { log("  vente avant veille ou arrêt demandé pendant le cycle, aucun achat"); break; }
     log(`ENTRÉE ${c.symbol} pour ${size} USDC (1 h ${c.h1} %, 6 h ${c.h6} %, 5 min ${c.m5} %, liquidité ${Math.round(c.liquidityUsd)} $)`);
     try {
-      const r = await track(executeSwap(ctx, { side: "buy", tokenMainnet: c.mint, amount: size, dryRun: !LIVE, refPriceUsd: c.priceUsd, log }));
+      const r = await track(c.mint, executeSwap(ctx, { side: "buy", tokenMainnet: c.mint, amount: size, dryRun: !LIVE, refPriceUsd: c.priceUsd, cancelIf: noBuyNow, log }));
       // Prix d'entrée = prix réellement payé (devis AudaceFI), pas le prix du marché vu par GeckoTerminal.
       if (LIVE) st.positions[c.mint] = { entry: r.priceUsd, peak: r.priceUsd, openedAt: now, symbol: c.symbol, entrySource: "audacefi" };
       k++;
     } catch (e) {
+      // Achat abandonné pour la veille : le jeton n'y est pour rien, pas de pause sur lui.
+      if (e instanceof SwapCancelled) { log(`  achat de ${c.symbol} abandonné : ${e.message}`); break; }
       if (e instanceof SwapUncertain) { alert(`achat de ${c.symbol} à l'issue inconnue : ${e.message}. Lancer node outils/rapprocher.mjs --ecrire`); break; }
       log(`  échec de l'entrée ${c.symbol} : ${e.message.split("\n")[0].slice(0, 200)} (pause de ${CONFIG.failedEntryPauseMin / 60} h sur ce jeton)`);
       st.cooldowns[c.mint] = now - (CONFIG.reentryCooldownMin - CONFIG.failedEntryPauseMin) * 60e3; // pause courte, pas de nouvel essai à chaque cycle
@@ -458,54 +478,87 @@ const noBuyNow = () => flattening || stopping || Date.now() - sleepAskedAt < CON
 const selling = new Set(); // jetons dont la vente est en cours (cycle et veille ne vendent jamais deux fois le même)
 // Achats en cours (21/12, revue) : une demande de veille attend leur fin avant de lire les soldes, sinon un achat
 // confirmé juste après la lecture restait ouvert pendant la veille alors que le bot écrivait « veille-ok ».
-const inflight = new Set();
-function track(promise) {
-  inflight.add(promise);
+const inflight = new Map(); // ordre en cours -> jeton acheté
+function track(mint, promise) {
+  inflight.set(promise, mint);
   return promise.finally(() => inflight.delete(promise));
 }
-// Renvoie true seulement si, après les ventes, il ne reste plus rien à vendre (vérifié sur les soldes).
+// Attente maximale d'un achat en cours : plus longue que le délai d'un envoi à AudaceFI (29/12 : 20 s ne suffisaient pas
+// pour un envoi de 30 s, et l'achat confirmé ensuite était oublié).
+const INFLIGHT_WAIT_MS = POST_TIMEOUT_MS + 5000;
+// Prix de référence d'une vente quand AudaceFI ne donne pas de prix : le marché (6 s au plus, le Mac va s'endormir), puis
+// le dernier prix vu par le cycle s'il a moins d'une heure. Rien = undefined, et executeSwap refuse alors la vente.
+const LAST_PX_MAX_MIN = 60;
+const recentPx = (m) => { const l = st.lastPx?.[m]; return l && Date.now() - l.t < LAST_PX_MAX_MIN * 60e3 ? l.p : undefined; };
+async function fallbackPrice(m) {
+  const d = await Promise.race([marketData([m]).catch(() => null), sleep(6000)]);
+  const p = d?.[m]?.priceUsd;
+  return p > 0 ? p : recentPx(m);
+}
+// Vend tout ce qui est détenu et renvoie les jetons qui restent après vérification des soldes. bought : achats qui
+// viennent de se terminer ; le RPC peut les montrer avec un peu de retard, on relit alors les soldes quelques secondes.
+// skip : jetons dont l'achat n'est pas fini, laissés de côté.
+async function sellEverything(reason, { bought = [], skip = [] } = {}) {
+  const ctx = await loadContext();
+  const usdc = ctx.config.usdcMintMainnet;
+  let bal = await holdings(ctx);
+  for (let i = 0; i < 5 && bought.some((m) => !bal[m]); i++) { await sleep(1000); bal = await holdings(ctx); }
+  const unseen = bought.filter((m) => !bal[m]);
+  const held = Object.keys(bal).filter((m) => m !== usdc && !skip.includes(m));
+  if (!held.length) { if (!unseen.length && !skip.length) log(`${reason} : rien à vendre, déjà tout en USDC`); return unseen; }
+  const ap = await audacePrices(held);
+  // Toutes les ventes en même temps (17/12) : le Mac s'endort une trentaine de secondes après la fermeture du
+  // capot, et une vente prend 5 à 20 s. Une par une, la deuxième était coupée par la veille (Fartcoin à 08:41).
+  await Promise.all(held.map(async (m) => {
+    const label = st.positions[m]?.symbol ?? m.slice(0, 6);
+    if (ap[m] && bal[m].amount * ap[m] < CONFIG.dustUsd) return;
+    // Une vente déjà lancée par le cycle : on attend qu'elle finisse au lieu d'en lancer une deuxième.
+    for (let i = 0; selling.has(m) && i < 60; i++) await sleep(500);
+    if (selling.has(m)) return;
+    selling.add(m);
+    try {
+      const pos = st.positions[m];
+      const ref = ap[m] ?? (await fallbackPrice(m));
+      const gain = pos && ref ? ` (${((ref / pos.entry - 1) * 100).toFixed(1)} % depuis l'entrée${ap[m] ? "" : ", prix de secours"})` : "";
+      log(`SORTIE ${label} : ${reason}${gain}`);
+      const cur = (await holdings(ctx))[m];
+      if (!cur) return;
+      await executeSwap(ctx, { side: "sell", tokenMainnet: m, amountRaw: cur.raw, dryRun: !LIVE, refPriceUsd: ref, maxDeviation: 0.08, log });
+      if (LIVE) delete st.positions[m];
+    } catch (e) { log(`  échec de la sortie ${label} : ${e.message.split("\n")[0].slice(0, 200)}`); }
+    finally { selling.delete(m); }
+  }));
+  if (!LIVE) return [];
+  // Vérification sur les soldes : la clôture n'est déclarée réussie que s'il ne reste rien.
+  const after = await holdings(ctx);
+  return [...unseen, ...Object.keys(after).filter((m) => m !== usdc && !(ap[m] && after[m].amount * ap[m] < CONFIG.dustUsd))];
+}
+// Renvoie true seulement si, après les ventes, il ne reste plus rien à vendre (vérifié sur les soldes) et qu'aucun achat
+// n'est encore en cours ou à l'issue inconnue.
 async function flatten(reason, warn = alert) {
   if (flattening) return false;
   flattening = true;
   const t0 = Date.now();
   let ok = false;
   try {
-    if (inflight.size) {
-      log(`${reason} : ${inflight.size} achat(s) en cours, attente de leur fin avant de vendre`);
-      await Promise.race([Promise.allSettled([...inflight]), sleep(20000)]);
+    const buys = [...inflight.keys()], buying = [...inflight.values()];
+    let left;
+    if (!buys.length) left = await sellEverything(reason);
+    else {
+      // Les positions déjà ouvertes partent tout de suite, sans attendre l'achat ; ce qu'il a acheté est vendu ensuite.
+      log(`${reason} : ${buys.length} achat(s) en cours, vente du reste puis attente de leur fin (${INFLIGHT_WAIT_MS / 1000} s au plus)`);
+      const first = sellEverything(reason, { skip: buying }).catch((e) => log(`  première vente en erreur : ${e.message}`));
+      const results = await Promise.race([Promise.allSettled(buys), sleep(INFLIGHT_WAIT_MS)]);
+      await first;
+      left = await sellEverything(reason, { bought: (results ?? []).filter((r) => r.status === "fulfilled" && r.value?.status === "confirmed").map((r) => r.value.tokenMainnet) });
+      if (!results) {
+        left.push("achat encore en cours");
+        // Vendu dès que l'achat se termine, si le Mac est toujours éveillé. Après un vrai sommeil, les stops reprennent la main.
+        Promise.allSettled(buys).then(() => { if (!stopping && Date.now() - sleepAskedAt < CONFIG.noEntryAfterSleepMin * 60e3) return flatten(`${reason}, achat terminé après coup`); });
+      } else if (results.some((r) => r.reason instanceof SwapUncertain)) left.push("achat à l'issue inconnue");
     }
-    const ctx = await loadContext();
-    const usdc = ctx.config.usdcMintMainnet;
-    const bal = await holdings(ctx);
-    const held = Object.keys(bal).filter((m) => m !== usdc);
-    if (!held.length) { log(`${reason} : rien à vendre, déjà tout en USDC`); ok = true; return ok; }
-    const ap = await audacePrices(held);
-    // Toutes les ventes en même temps (17/12) : le Mac s'endort une trentaine de secondes après la fermeture du
-    // capot, et une vente prend 5 à 20 s. Une par une, la deuxième était coupée par la veille (Fartcoin à 08:41).
-    await Promise.all(held.map(async (m) => {
-      const label = st.positions[m]?.symbol ?? m.slice(0, 6);
-      if (ap[m] && bal[m].amount * ap[m] < CONFIG.dustUsd) return;
-      // Une vente déjà lancée par le cycle : on attend qu'elle finisse au lieu d'en lancer une deuxième.
-      for (let i = 0; selling.has(m) && i < 60; i++) await sleep(500);
-      if (selling.has(m)) return;
-      selling.add(m);
-      const pos = st.positions[m];
-      const gain = pos && ap[m] ? ` (${((ap[m] / pos.entry - 1) * 100).toFixed(1)} % depuis l'entrée)` : "";
-      log(`SORTIE ${label} : ${reason}${gain}`);
-      try {
-        const cur = (await holdings(ctx))[m];
-        if (!cur) return;
-        await executeSwap(ctx, { side: "sell", tokenMainnet: m, amountRaw: cur.raw, dryRun: !LIVE, refPriceUsd: ap[m], maxDeviation: 0.08, log });
-        if (LIVE) delete st.positions[m];
-      } catch (e) { log(`  échec de la sortie ${label} : ${e.message.split("\n")[0].slice(0, 200)}`); }
-      finally { selling.delete(m); }
-    }));
-    if (!LIVE) { ok = true; return ok; }
-    // Vérification sur les soldes : la clôture n'est déclarée réussie que s'il ne reste rien.
-    const after = await holdings(ctx);
-    const left = Object.keys(after).filter((m) => m !== usdc && !(ap[m] && after[m].amount * ap[m] < CONFIG.dustUsd));
     ok = left.length === 0;
-    if (!ok) warn(`${reason} : ventes incomplètes, encore détenu ${left.map((m) => st.positions[m]?.symbol ?? m.slice(0, 6)).join(", ")}`);
+    if (!ok) warn(`${reason} : ventes incomplètes, encore détenu ${left.map((m) => st.positions[m]?.symbol ?? (m.includes(" ") ? m : m.slice(0, 6))).join(", ")}`);
   } catch (e) { warn(`ERREUR pendant « ${reason} » : ${e.message}`); }
   finally {
     saveState(st);

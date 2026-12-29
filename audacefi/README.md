@@ -55,3 +55,7 @@ Phantom et son témoin vendent une seule fois la moitié de chaque position lors
 Le serveur Scaleway ne répond plus depuis le 14/12. Le bot tourne sur le Mac par l'agent `outils/com.teo.audacefi-bot.plist` (démarrage à l'ouverture de session, relance s'il plante). Avant la mise en veille, sleepwatcher lance `outils/avant-veille.sh`, qui demande au bot de tout vendre ; à l'arrêt du Mac, le bot vend tout puis s'arrête. Pour le redémarrer sans vendre, `outils/redemarrer-bot.sh`. Pour une courte pause (moins de 2 h), lancer `outils/pause-courte.sh` juste avant de fermer le capot : le bot gardera ses positions à cette fermeture-là.
 
 Réglages du bot : tous dans l'objet `CONFIG` en haut de `bot.mjs` (modifiables aussi par variables d'environnement `BOT_...`), plus le plafond de sécurité de 40 trades par jour dans `lib/execute.mjs`.
+
+## Sauvegarde et tests (depuis le 29/12)
+
+`bash outils/sauvegarde_journal.sh` copie `journal/` dans une archive datée sous `~/Sauvegardes-AudaceFi` (options `--icloud` et `--drive` pour une copie hors du Mac). `npm test` vérifie le bot et les scripts sur un faux réseau, sans lire `.env` ni `secrets/`.

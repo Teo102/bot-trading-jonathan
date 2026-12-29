@@ -30,6 +30,8 @@ export const conn = new Connection(RPC, {
 export class SwapRefused extends Error {}
 // Ordre diffusé dont on ne sait pas s'il a eu lieu : le bot ne doit pas acheter tant que ce n'est pas tiré au clair.
 export class SwapUncertain extends Error {}
+// Achat abandonné avant toute diffusion parce que l'appelant n'en veut plus (veille ou arrêt demandé, 29/12).
+export class SwapCancelled extends SwapRefused {}
 
 export function journal(entry) {
   mkdirSync(join(ROOT, "journal"), { recursive: true });
@@ -98,9 +100,11 @@ function loadWallet(player) {
 
 /**
  * side "buy" : amount = USDC dépensés. side "sell" : amount = quantité de jeton, ou amountRaw (bigint) pour tout vendre.
- * refPriceUsd (facultatif) : prix de marché attendu ; le devis est refusé s'il s'en écarte de plus de maxDeviation.
+ * refPriceUsd : prix de marché attendu ; le devis est refusé s'il s'en écarte de plus de maxDeviation. Obligatoire pour
+ * une vente réelle (29/12) : sans lui, elle partait à n'importe quel prix.
+ * cancelIf (facultatif) : fonction relue à chaque étape avant la diffusion ; si elle renvoie vrai, l'ordre est abandonné.
  */
-export async function executeSwap(ctx, { side, tokenMainnet, amount, amountRaw, dryRun = true, refPriceUsd, maxDeviation = 0.03, log = console.log }) {
+export async function executeSwap(ctx, { side, tokenMainnet, amount, amountRaw, dryRun = true, refPriceUsd, maxDeviation = 0.03, cancelIf = () => false, log = console.log }) {
   const { config, allowlist, state, reg, player } = ctx;
   const usdcMainnet = config.usdcMintMainnet;
   const allowEntry = allowlist.tokens.find((t) => t.mint === tokenMainnet);
@@ -166,8 +170,11 @@ export async function executeSwap(ctx, { side, tokenMainnet, amount, amountRaw, 
     const u = uncertainTrades(readTrades(JOURNAL));
     if (u.length) throw new SwapRefused(`${u.length} ordre(s) à l'issue inconnue (${u.map((t) => t.token).join(", ")}), achats suspendus : lancer node outils/rapprocher.mjs`);
   }
+  if (side === "sell" && !(Number.isFinite(refPriceUsd) && refPriceUsd > 0)) throw new SwapRefused(`vente de ${label} sans prix de référence : devis impossible à contrôler, rien n'a été envoyé`);
   if ((await conn.getGenesisHash()) !== DEVNET_GENESIS) throw new SwapRefused("le RPC n'est pas le devnet");
   const wallet = loadWallet(player);
+  const CANCELLED = "veille ou arrêt demandé avant la diffusion";
+  if (cancelIf()) throw new SwapCancelled(CANCELLED);
 
   // ---------- exécution ----------
   const base = { side, token: label, tokenMainnet, amountIn: amountInHuman };
@@ -181,11 +188,12 @@ export async function executeSwap(ctx, { side, tokenMainnet, amount, amountRaw, 
   });
 
   const quote = await postQuote(intentId, plan.amountInRaw.toString());
-  const abandon = async (msg) => {
+  const abandon = async (msg, Err = SwapRefused) => {
     await postResult(intentId, { status: "failed", error: `client_abort: ${msg} (nothing was broadcast)` }).catch(() => {});
     journal({ ...base, intentId, status: "aborted", error: msg });
-    throw new SwapRefused(msg);
+    throw new Err(msg);
   };
+  if (cancelIf()) await abandon(CANCELLED, SwapCancelled);
   if (quote.kind === "route") await abandon("devis de type route sur une paire USDC");
   if (quote.mintDevnet !== plan.tokenMintDevnet) await abandon(`devis pour un autre jeton (${quote.mintDevnet})`);
   if (quote.direction && quote.direction !== plan.direction) await abandon(`devis dans le mauvais sens (${quote.direction})`);
@@ -204,6 +212,7 @@ export async function executeSwap(ctx, { side, tokenMainnet, amount, amountRaw, 
   log(`${what} | devis ${quote.quoteId} : prix ${e.unitUsd} USD, reçu estimé ${e.out}, frais ${e.fee} USDC`);
 
   const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash();
+  if (cancelIf()) await abandon(CANCELLED, SwapCancelled);
   const tx = buildTx({ price, expo, blockhash });
   tx.partialSign(wallet);
   const signature = bs58.encode(tx.signature);
@@ -211,6 +220,8 @@ export async function executeSwap(ctx, { side, tokenMainnet, amount, amountRaw, 
   // l'ordre reste visible comme « pending » et peut être retrouvé sur la chaîne.
   journal({ ...base, intentId, quoteId: quote.quoteId, priceUsd: e.unitUsd, amountOutEstimate: e.out, signature, lastValidBlockHeight, status: "pending" });
   await postSignature(intentId, signature);
+  // Dernier moment pour renoncer : l'appel suivant (co-signature) diffuse la transaction.
+  if (cancelIf()) await abandon(CANCELLED, SwapCancelled);
 
   const outMint = plan.direction === "buy" ? plan.tokenMintDevnet : plan.usdcMintDevnet;
   // Attend l'issue sur la chaîne jusqu'à l'expiration du blockhash (environ 1 min 30), puis tranche.
